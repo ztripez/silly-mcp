@@ -76,12 +76,17 @@ independently of the browser editor. It requires Node.js 22 or later.
    without user accounts), and `SILLY_MCP_TOKEN_FILE` to a private file
    containing a random token. For example, generate one with
    `umask 077; openssl rand -hex 32 > /private/path/silly-mcp-token`.
-   Set `SILLY_MCP_PORT` to override port 8755. The bind address defaults to
-   `127.0.0.1`. For access from another machine, set `SILLY_MCP_BIND` to the
-   SillyTavern host's LAN IP, such as `192.168.1.50`. Use `0.0.0.0` for all
-   IPv4 interfaces or `::` for all IPv6 interfaces. Restart SillyTavern with
-   those environment variables.
-3. In your MCP client, choose Streamable HTTP and enter the endpoint URL.
+   Start SillyTavern with those environment variables.
+3. Sign in as a SillyTavern administrator and open **Extensions → Open Admin
+   Toolbox → MCP Settings**. Set the bind address and port, save, then restart
+   SillyTavern to apply the change. The defaults are `127.0.0.1` and `8755`.
+   To connect from another machine, enter the SillyTavern host's LAN IP, such
+   as `192.168.1.50`. Use `0.0.0.0` for all IPv4 interfaces or `::` for all
+   IPv6 interfaces. The form shows the running listener separately from saved
+   settings. If the server sets `SILLY_MCP_BIND` or `SILLY_MCP_PORT`, that value
+   takes precedence. Remove the environment override and restart to edit the
+   field from the form.
+4. In your MCP client, choose Streamable HTTP and enter the endpoint URL.
    Send the token using the `Authorization: Bearer …` header. The token grants
    read and edit access to the configured profile. Connect using the host's
    actual IP, for example `http://192.168.1.50:8755/mcp`, even when the server

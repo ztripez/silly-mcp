@@ -5,7 +5,10 @@ import {
 import * as st from './tavern.js';
 import * as regex from './regex.js';
 
-const TABS = { characters: 'Characters', lore: 'World Info', scripts: 'Scripts', regex: 'Regex', health: 'Library health' };
+const TABS = {
+    characters: 'Characters', lore: 'World Info', scripts: 'Scripts',
+    regex: 'Regex', health: 'Library health', mcp: 'MCP Settings',
+};
 const CARD_LABELS = {
     description: 'Description', first_mes: 'First greeting',
     alternate_greetings: 'Alternate greetings', world: 'Primary lorebook',
@@ -39,8 +42,8 @@ function download(name, data) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function field(name, label, value, { multiline = false, options, type = 'text', required = false } = {}) {
-    const attributes = { name, required };
+function field(name, label, value, { multiline = false, options, type = 'text', required = false, disabled = false, min, max } = {}) {
+    const attributes = { name, required, disabled, min, max };
     let input;
     if (options) {
         input = element('select', attributes,
@@ -179,7 +182,8 @@ class Toolbox {
         this.script = null;
         this.selectedLore.clear();
         this.detail.replaceChildren();
-        this.dialog.classList.toggle('sat-no-sidebar', tab === 'health' || (tab === 'lore' && key === undefined && subkey === 'preview'));
+        this.dialog.classList.toggle('sat-no-sidebar', tab === 'health' || tab === 'mcp'
+            || (tab === 'lore' && key === undefined && subkey === 'preview'));
         switch (tab) {
             case 'characters':
                 if (key) this.card = await st.getCard(key);
@@ -208,6 +212,14 @@ class Toolbox {
             case 'health':
                 this.renderHealth(await st.inspectLibrary());
                 break;
+            case 'mcp':
+                this.detail.append(element('h3', {}, 'MCP Settings'));
+                try {
+                    this.renderMcpSettings(await st.getMcpSettings());
+                } catch (error) {
+                    this.report(error.message, true);
+                }
+                break;
         }
         this.renderTools();
         this.renderList();
@@ -219,6 +231,7 @@ class Toolbox {
 
         const refresh = this.action('Refresh', async () => {
             const { tab, key, subkey } = this;
+            if (tab === 'mcp') return this.show(tab);
             await this.refresh();
             const exists = tab === 'characters' ? this.cards.some(card => card.avatar === key)
                 : tab === 'lore' ? key === undefined || this.worlds.includes(key)
@@ -351,6 +364,41 @@ class Toolbox {
             this.run(() => submit(values));
         });
         return form;
+    }
+
+    renderMcpSettings({ settings, overrides, active }) {
+        const needsRestart = !active || active.bind !== settings.bind || active.port !== settings.port;
+        const activeHost = active?.bind.includes(':') ? `[${active.bind}]` : active?.bind;
+        const form = this.form([
+            field('bind', 'Bind address', settings.bind, { required: true, disabled: overrides.bind }),
+            ...(overrides.bind ? [element('small', {}, 'Controlled by SILLY_MCP_BIND.')] : []),
+            field('port', 'Port', settings.port, { type: 'number', required: true, disabled: overrides.port, min: 1, max: 65535 }),
+            ...(overrides.port ? [element('small', {}, 'Controlled by SILLY_MCP_PORT.')] : []),
+        ], 'Save settings', async values => {
+            const patch = {};
+            if (values.has('bind') && text(values, 'bind').trim() !== settings.bind) {
+                patch.bind = text(values, 'bind').trim();
+            }
+            if (values.has('port') && Number(values.get('port')) !== settings.port) {
+                patch.port = Number(values.get('port'));
+            }
+            if (!Object.keys(patch).length) return this.report('No changes to save.');
+            const saved = await st.saveMcpSettings(patch);
+            this.renderMcpSettings(saved);
+            const current = saved.active;
+            const pending = !current || current.bind !== saved.settings.bind || current.port !== saved.settings.port;
+            this.report(pending ? 'Saved. Restart SillyTavern to apply.' : 'Settings saved.');
+        });
+        form.querySelector('button[type="submit"]').disabled = overrides.bind && overrides.port;
+
+        this.detail.replaceChildren(
+            element('h3', {}, 'MCP Settings'),
+            element('p', {}, active ? `Listening on ${activeHost}:${active.port}.` : 'The MCP listener is stopped.'),
+            element('p', {}, needsRestart && active
+                ? 'The saved address or port will apply after a SillyTavern restart.'
+                : 'Changes apply after a SillyTavern restart.'),
+            form,
+        );
     }
 
     renderCharacter() {

@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { listenerSettings, validateListenerSettings } from './listener-settings.js';
 import { profileTools } from './profile.js';
 import packageInfo from './package.json' with { type: 'json' };
 
@@ -90,18 +91,47 @@ function reject(response, status, message) {
     response.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 }
 
-export async function init() {
-    const {
-        SILLY_MCP_TOKEN_FILE: tokenFile, SILLY_MCP_PROFILE: handle,
-        SILLY_MCP_PORT: configuredPort, SILLY_MCP_BIND: bind = '127.0.0.1',
-    } = process.env;
-    const port = Number(configuredPort ?? '8755');
+// SillyTavern switches to its server directory before loading plugins.
+const hostImport = path => import(pathToFileURL(resolve(process.cwd(), path)).href);
+
+export async function init(router) {
+    const users = await hostImport('src/users.js');
+    const config = listenerSettings(resolve(globalThis.DATA_ROOT, 'silly-mcp-settings.json'));
+    let active;
+    const status = () => ({ ...config.read(), active: server?.listening ? active : null });
+
+    router.get('/settings', users.requireAdminMiddleware, (_request, response) => {
+        response.set('Cache-Control', 'no-store').json(status());
+    });
+    router.post('/settings', users.requireAdminMiddleware, (request, response) => {
+        if (!request.is('application/json')) {
+            return response.status(415).json({ error: 'Send settings as JSON.' });
+        }
+        try {
+            config.save(request.body);
+        } catch (error) {
+            if (error instanceof TypeError) return response.status(400).json({ error: error.message });
+            throw error;
+        }
+        response.set('Cache-Control', 'no-store').json(status());
+    });
+
+    try {
+        active = config.read().settings;
+        await startListener(active, users);
+    } catch (error) {
+        // Keep the SillyTavern settings routes available when the MCP listener cannot start.
+        console.error('[silly-mcp] MCP listener could not start:', error.message);
+    }
+}
+
+async function startListener({ bind, port }, users) {
+    const { SILLY_MCP_TOKEN_FILE: tokenFile, SILLY_MCP_PROFILE: handle } = process.env;
+    validateListenerSettings({ bind, port });
     const family = isIP(bind);
     if (!tokenFile || !handle || !/^[a-z0-9][a-z0-9-]*$/.test(handle)) {
         throw new Error('Set SILLY_MCP_TOKEN_FILE and SILLY_MCP_PROFILE for the MCP server.');
     }
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SILLY_MCP_PORT.');
-    if (!family || bind.includes('%')) throw new Error('SILLY_MCP_BIND must be an IPv4 or IPv6 address without a zone ID.');
     const token = (await readFile(tokenFile, 'utf8')).trim();
     if (!/^[\w-]{32,256}$/.test(token)) throw new Error('The MCP token must contain 32–256 random URL-safe characters.');
     const expected = hash('Bearer ' + token);
@@ -117,10 +147,8 @@ export async function init() {
     if (port === 80) for (const name of names) hosts.add(name);
     const origins = new Set(Array.from(names, name => new URL(`http://${name}:${port}`).origin));
 
-    // SillyTavern switches to its server directory before loading plugins.
-    const hostImport = path => import(pathToFileURL(resolve(process.cwd(), path)).href);
-    const [users, png, { TavernCardValidator }, { DEFAULT_USER }, { getConfigValue }] = await Promise.all([
-        hostImport('src/users.js'), hostImport('src/character-card-parser.js'),
+    const [png, { TavernCardValidator }, { DEFAULT_USER }, { getConfigValue }] = await Promise.all([
+        hostImport('src/character-card-parser.js'),
         hostImport('src/validator/TavernCardValidator.js'),
         hostImport('src/constants.js'), hostImport('src/util.js'),
     ]);
