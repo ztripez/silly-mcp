@@ -79,6 +79,8 @@ SILLY_TAVERN_URL=http://127.0.0.1:8000 node examples/connect.mjs
 | Quick Reply sets | `quick_reply_set_list`, `quick_reply_set_get`, `quick_reply_set_create`, `quick_reply_set_update`, `quick_reply_set_import`, `quick_reply_set_export`, `quick_reply_set_rename` |
 | Quick Replies | `quick_reply_search`, `quick_reply_get`, `quick_reply_create`, `quick_reply_update`, `quick_reply_delete` |
 | Activation and references | `bindings_get`, `lorebook_link`, `quick_reply_enable`, `quick_reply_set_link`, `record_references` |
+| Chat discovery | `chat_group_list`, `chat_list`, `chat_search`, `chat_get` |
+| Chat sessions | `chat_create`, `chat_message_append`, `chat_fork`, `chat_rename`, `chat_archive`, `chat_restore`, `chat_set_default` |
 | Recovery | `record_archive`, `archive_list`, `record_restore` |
 
 Writes preview by default. Pass `apply: true` to save. For existing records,
@@ -121,6 +123,29 @@ then apply using the returned `planRevision`. Both names stay available while
 references move. To resume an interrupted write, preview the same rename
 again and apply the refreshed plan. Archive blocks while saved references
 remain. Use the revision from `archive_list` to restore a record.
+
+### Chat sessions
+
+Chat tools accept an `owner` of `{ "type": "character", "name": "Captain" }`
+or `{ "type": "group", "id": "1234" }`. Find group IDs with
+`chat_group_list`. Use a filename stem for the chat's `name`. Omit `owner`
+from `chat_list` or `chat_search` to search the signed-in profile.
+
+`chat_get` returns the chat revision, its owner's revision, chat metadata,
+bindings, and a page of messages. Message indexes start at zero.
+`chat_message_append` saves supplied user or assistant text. For an
+assistant message in a group, supply the member's character filename stem in
+`message.character`. `chat_fork` copies messages through the inclusive
+`through` index, or the whole chat when omitted. The copy keeps the lore
+and Quick Reply bindings and receives a new integrity ID.
+
+Use the chat revision for message writes, forks, renames, and archives. To
+restore, set `archived: true` on `chat_list` or `chat_get` and pass the
+archived revision to `chat_restore`. Renames and archives update saved group
+indexes and default chat pointers. `chat_set_default` uses `ownerRevision`
+to select the saved chat for the next time its character or group opens.
+If cleanup is interrupted after a chat move, retry the same operation with
+the original revision while the original and destination still exist.
 
 ### Import and export
 

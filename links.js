@@ -67,13 +67,15 @@ function bindingDocument(bytes, chat) {
     return { data, encode: () => encode(data) };
 }
 
+export function chatBindings(metadata) {
+    return {
+        lorebooks: metadata.world_info ? [metadata.world_info] : [],
+        quickReplySets: metadata.quickReply?.setList ?? [],
+    };
+}
+
 function bindingFields(document, target) {
-    if (target.chat) {
-        return {
-            lorebooks: document.world_info ? [document.world_info] : [],
-            quickReplySets: document.quickReply?.setList ?? [],
-        };
-    }
+    if (target.chat) return chatBindings(document);
     const worlds = worldSettings(document, false);
     const replies = quickReplySettings(document, false);
     return {

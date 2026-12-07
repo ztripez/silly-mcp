@@ -156,3 +156,88 @@ test('authenticated MCP workflows survive native SillyTavern saves and profile r
     assert.equal((await otherCall('lorebook_create', { name: lore + '-renamed', apply: true })).applied, true);
     assert.equal((await freshCall('lorebook_get', { name: lore + '-renamed' })).data.entries[5].content, 'New dock');
 });
+
+test('character and group chat sessions round-trip through native SillyTavern', {
+    skip: !origin && 'Set SILLY_TAVERN_TEST_ORIGIN for the disposable SillyTavern instance',
+    timeout: 45_000,
+}, async t => {
+    const { connectSillyTavern } = await import('../examples/connect.mjs');
+    const connection = await connectSillyTavern({
+        origin, handle: process.env.SILLY_TAVERN_TEST_HANDLE ?? 'default-user',
+        password: process.env.SILLY_TAVERN_TEST_PASSWORD,
+    });
+    t.after(() => connection.client.close());
+    const call = callFor(connection);
+    const prefix = 'mcp-chat-' + randomUUID().slice(0, 8);
+    const character = prefix + '-character';
+    const avatar_url = character + '.png';
+    const name = prefix + '-chat';
+    const owner = { type: 'character', name: character };
+    const scope = { type: 'chat', character, name };
+    const address = { owner, name };
+
+    await call('character_create', { name: character, fields: { name: 'Chat captain' }, apply: true });
+    await call('lorebook_create', { name: prefix, apply: true });
+    assert.equal((await call('chat_create', address)).applied, false);
+    assert.equal((await call('chat_list', { owner })).total, 0);
+    const created = await call('chat_create', { ...address, apply: true });
+    const linked = await call('lorebook_link', { scope, name: prefix, revision: created.revision, active: true, apply: true });
+    const message = { role: 'user', text: 'Meet at the lighthouse.' };
+    assert.equal((await call('chat_message_append', { ...address, revision: linked.revision, message })).applied, false);
+    const appended = await call('chat_message_append', { ...address, revision: linked.revision, message, apply: true });
+    const forkName = prefix + '-fork';
+    await call('chat_fork', { ...address, newName: forkName, revision: appended.revision, through: 0, apply: true });
+    const nativeChat = async file_name => (await post(connection, 'chats/get', { avatar_url, file_name })).json();
+    const [regular, fork] = await Promise.all([nativeChat(name), nativeChat(forkName)]);
+    assert.equal(regular[1].mes, message.text);
+    assert.equal(fork[1].mes, message.text);
+    assert.equal(fork[0].chat_metadata.world_info, prefix);
+    assert.notEqual(fork[0].chat_metadata.integrity, regular[0].chat_metadata.integrity);
+    const matches = await call('chat_search', { owner, query: 'lighthouse', limit: 1 });
+    assert.equal(matches.total, 2);
+    assert.equal(matches.chats[0].matchIndex, 0);
+
+    const chat = [...regular, { name: 'Chat captain', mes: 'I heard you.', is_user: false }];
+    await post(connection, 'chats/save', { avatar_url, file_name: name, chat });
+    const stale = await connection.client.callTool({
+        name: 'chat_message_append', arguments: { ...address, revision: appended.revision, message, apply: true },
+    });
+    assert.equal(stale.isError, true);
+    assert.match(stale.content[0].text, /saved record changed/);
+    const current = await call('chat_get', { ...address, offset: 1, limit: 1 });
+    assert.equal(current.messages[0].data.mes, 'I heard you.');
+    await call('chat_set_default', { ...address, ownerRevision: current.ownerRevision, apply: true });
+    const renamed = prefix + '-renamed';
+    await call('chat_rename', { ...address, newName: renamed, revision: current.revision, apply: true });
+    const card = await (await post(connection, 'characters/get', { avatar_url })).json();
+    assert.equal(card.chat, renamed);
+    assert.equal((await nativeChat(renamed)).length, 3);
+
+    const group = await (await post(connection, 'groups/create', { name: prefix, members: [avatar_url] })).json();
+    const groupOwner = { type: 'group', id: group.id };
+    const groupChat = { owner: groupOwner, name: prefix + '-group' };
+    assert.equal((await call('chat_group_list', { query: prefix })).groups[0].id, group.id);
+    const createdGroup = await call('chat_create', { ...groupChat, apply: true });
+    const groupTurn = await call('chat_message_append', {
+        ...groupChat, revision: createdGroup.revision, apply: true,
+        message: { role: 'assistant', character, text: 'I am here.' },
+    });
+    const currentGroup = await call('chat_get', groupChat);
+    await call('chat_set_default', { ...groupChat, ownerRevision: currentGroup.ownerRevision, apply: true });
+    const groupRenamed = prefix + '-group-renamed';
+    await call('chat_rename', { ...groupChat, newName: groupRenamed, revision: groupTurn.revision, apply: true });
+    const groups = async () => (await (await post(connection, 'groups/all', {})).json()).find(candidate => candidate.id === group.id);
+    assert.equal((await groups()).chat_id, groupRenamed);
+    assert.ok(!(await groups()).chats.includes(groupChat.name));
+
+    const groupAddress = { owner: groupOwner, name: groupRenamed };
+    await call('chat_archive', { ...groupAddress, revision: groupTurn.revision, apply: true });
+    assert.ok(!(await groups()).chats.includes(groupRenamed));
+    const archives = await call('chat_list', { owner: groupOwner, archived: true });
+    assert.equal(archives.chats[0].name, groupRenamed);
+    await call('chat_restore', { ...groupAddress, revision: archives.chats[0].revision, apply: true });
+    assert.ok((await groups()).chats.includes(groupRenamed));
+    const restored = await (await post(connection, 'chats/group/get', { id: groupRenamed })).json();
+    assert.equal(restored[1].original_avatar, avatar_url);
+    assert.equal(restored[1].mes, 'I am here.');
+});

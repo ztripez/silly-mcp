@@ -1,13 +1,12 @@
 import { linkSync, lstatSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-    decode, encode, filename, listNames, moveRecord, readChatMetadata,
+    archiveFolder, decode, encode, filename, listNames, moveRecord, readChatMetadata,
     createRecord, readOptionalRecord, readRecord, requireFreeName, requireRevision, revisionOf, updateRecord,
 } from './records.js';
 import { decodeChat, quickReplySettings, worldSettings } from './links.js';
 import { quickReplySets } from './portability.js';
 
-const archiveFolder = '.silly-mcp-archive';
 const has = (items, value) => Array.isArray(items) && items.includes(value);
 
 function stagedDestination(stage, target) {
@@ -44,11 +43,20 @@ function chatFiles({ chats, groupChats }) {
     const collect = (directory, labels) => entriesIn(directory)
         .filter(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
         .map(entry => ({ path: join(directory, entry.name), label: [...labels, entry.name].join('/') }));
-    return [
-        ...entriesIn(chats).filter(entry => entry.isDirectory())
-            .flatMap(entry => collect(join(chats, entry.name), ['chats', entry.name])),
-        ...collect(groupChats, ['group chats']),
-    ];
+    const characters = entriesIn(chats).filter(entry => entry.isDirectory()).flatMap(entry => {
+        const directory = join(chats, entry.name);
+        const archive = lstatSync(join(directory, archiveFolder), { throwIfNoEntry: false });
+        return [
+            ...collect(directory, ['chats', entry.name]),
+            ...(archive?.isDirectory() ? collect(join(directory, archiveFolder), ['archived chats', entry.name]) : []),
+        ];
+    });
+    const groupArchive = groupChats && join(groupChats, archiveFolder);
+    const groups = groupArchive && lstatSync(groupArchive, { throwIfNoEntry: false })?.isDirectory()
+        ? entriesIn(groupArchive).filter(entry => entry.isDirectory())
+            .flatMap(entry => collect(join(groupArchive, entry.name), ['archived group chats', entry.name]))
+        : [];
+    return [...characters, ...collect(groupChats, ['group chats']), ...groups];
 }
 
 function replyContextLinks(set) {

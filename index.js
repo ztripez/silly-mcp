@@ -28,6 +28,14 @@ const scope = z.discriminatedUnion('type', [
     z.object({ type: z.literal('chat'), character: name, name }).strict(),
     z.object({ type: z.literal('group_chat'), name }).strict(),
 ]);
+const chatOwner = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('character'), name }).strict(),
+    z.object({ type: z.literal('group'), id: name }).strict(),
+]);
+const chatMessage = z.discriminatedUnion('role', [
+    z.object({ role: z.literal('user'), name: displayName.optional(), text: inputText.min(1) }).strict(),
+    z.object({ role: z.literal('assistant'), character: name.optional(), text: inputText.min(1) }).strict(),
+]);
 const color = z.string().max(100).regex(/^(?:[a-z]*|#[a-f0-9]{3,8}|rgba?\([\d.,%\s]+\))$/i);
 const characterFields = {
     name: displayName.optional(), description: inputText.optional(), first_mes: inputText.optional(),
@@ -156,6 +164,40 @@ function registerTools(mcp, tools, handle) {
     register('quick_reply_enable', 'Preview or set profile-wide Quick Reply enablement. Use the global revision from bindings_get.', {
         enabled: z.boolean(), revision, apply,
     }, destructiveAnnotations, input => tools.enableQuickReplies(input));
+
+    const chatAddress = { owner: chatOwner, name };
+    const chatUpdate = { ...chatAddress, revision, apply };
+    const archived = z.boolean().optional();
+    register('chat_group_list', 'Find groups and their IDs for chat tools.', searchArgs,
+        readAnnotations, input => tools.listChatGroups(input));
+    register('chat_list', 'List saved chats, newest first. Omit owner for all characters and groups. Set archived=true to list archives.', {
+        ...searchArgs, owner: chatOwner.optional(), archived,
+    }, readAnnotations, input => tools.listChats(input));
+    register('chat_search', 'Find saved conversations by name, owner, or message text. Return matching chat summaries and the first matching excerpt.', {
+        ...searchArgs, query: searchArgs.query.unwrap().min(1), owner: chatOwner.optional(), archived,
+    }, readAnnotations, input => tools.searchChats(input));
+    register('chat_get', 'Read saved chat metadata, bindings, revisions, and a page of messages with zero-based indexes.', {
+        ...chatAddress, archived, offset: searchArgs.offset, limit: searchArgs.limit,
+    }, readAnnotations, input => tools.getChat(input));
+    register('chat_create', 'Preview or create an empty saved chat and register it with its group when applicable.', {
+        ...chatAddress, apply,
+    }, updateAnnotations, input => tools.createChat(input));
+    register('chat_message_append', 'Preview or append supplied text to a saved chat. Group assistant messages require a member character filename stem. Use the chat revision from chat_get.', {
+        ...chatUpdate, message: chatMessage,
+    }, updateAnnotations, input => tools.appendChatMessage(input));
+    register('chat_fork', 'Preview or copy a saved chat through an inclusive zero-based message index. Omit through to copy every message.', {
+        ...chatUpdate, newName: name, through: id.optional(),
+    }, updateAnnotations, input => tools.forkChat(input));
+    register('chat_rename', 'Preview or rename a chat and update its saved owner pointer and group index as needed.', {
+        ...chatUpdate, newName: name,
+    }, destructiveAnnotations, input => tools.renameChat(input));
+    register('chat_archive', 'Preview or archive a chat. Use the live revision from chat_get.', chatUpdate,
+        destructiveAnnotations, input => tools.archiveChat(input));
+    register('chat_restore', 'Preview or restore an archived chat. Use the archived revision from chat_list or chat_get.', chatUpdate,
+        updateAnnotations, input => tools.restoreChat(input));
+    register('chat_set_default', 'Preview or select a saved chat for the next time its owner is opened. Use ownerRevision from chat_get.', {
+        ...chatAddress, ownerRevision: revision, apply,
+    }, destructiveAnnotations, input => tools.setDefaultChat(input));
 
     register('lorebook_create', 'Preview or create an empty lorebook. Set apply=true to write.', { name, apply },
         updateAnnotations, input => tools.createLorebook(input));

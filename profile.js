@@ -7,6 +7,7 @@ import { addLoreEntry, deleteLoreEntry, editLoreEntry, importLorebook, loreEntri
 import { readLibraryTags, tagTools } from './tags.js';
 import { lifecycleTools } from './lifecycle.js';
 import { bindingTools } from './links.js';
+import { chatTools } from './chats.js';
 import { decodePng, portableQuickReplySet, quickReplyItems, quickReplySets } from './portability.js';
 
 const includes = (value, query) => typeof value === 'string' && value.toLowerCase().includes(query);
@@ -198,6 +199,7 @@ export function profileTools(directories, png, validateCard, readAvatar) {
         ...tagTools(directories),
         ...lifecycleTools(directories, kinds),
         ...bindingTools(directories, get),
+        ...chatTools(directories, kinds.character),
         get,
 
         list(kind, { query = '', offset = 0, limit = 50, tagIds = [], includeDetails = false }) {

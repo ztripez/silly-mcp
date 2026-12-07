@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,7 +11,7 @@ async function fixture(t) {
     const root = await mkdtemp(join(tmpdir(), 'silly-mcp-links-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const directories = { root };
-    for (const kind of ['characters', 'worlds', 'quickreplies', 'chats', 'groupChats']) {
+    for (const kind of ['characters', 'worlds', 'quickreplies', 'chats', 'groupChats', 'groups']) {
         directories[kind] = join(root, kind);
         await mkdir(directories[kind]);
     }
@@ -22,6 +22,42 @@ async function fixture(t) {
     }, () => {}, () => Buffer.alloc(0));
     return { directories, tools };
 }
+
+test('a chat rename can resume after the group index has moved', async t => {
+    const { directories, tools } = await fixture(t);
+    const owner = { type: 'group', id: 'group-one' };
+    const path = join(directories.groups, 'group-one.json');
+    await writeFile(path, JSON.stringify({ id: owner.id, name: 'Group one', chats: ['old'], chat_id: 'old' }));
+    const { revision } = tools.createChat({ owner, name: 'old', apply: true });
+    const original = join(directories.groupChats, 'old.jsonl');
+    const destination = join(directories.groupChats, 'new.jsonl');
+    await link(original, destination);
+    await writeFile(path, JSON.stringify({ id: owner.id, name: 'Group one', chats: ['new'], chat_id: 'new' }));
+    assert.equal(tools.renameChat({ owner, name: 'old', newName: 'new', revision, apply: true }).applied, true);
+    await assert.rejects(readFile(original), { code: 'ENOENT' });
+    assert.equal(tools.getChat({ owner, name: 'new' }).isDefault, true);
+});
+
+test('archived chat bindings follow lorebook renames', async t => {
+    const { tools } = await fixture(t);
+    const owner = { type: 'character', name: 'captain' };
+    const chat = { owner, name: 'adventure' };
+    const scope = { type: 'chat', character: owner.name, name: chat.name };
+    tools.createCharacter({ name: owner.name, fields: { name: 'Captain' }, apply: true });
+    const lore = tools.createLorebook({ name: 'Harbor', apply: true });
+    const created = tools.createChat({ ...chat, apply: true });
+    const linked = tools.linkLorebook({ scope, name: 'Harbor', revision: created.revision, active: true, apply: true });
+    tools.archiveChat({ ...chat, revision: linked.revision, apply: true });
+
+    const rename = { kind: 'lorebook', name: 'Harbor', newName: 'Port', revision: lore.revision, retarget: true };
+    const preview = tools.rename(rename);
+    assert.equal(preview.referenceCount, 1);
+    tools.rename({ ...rename, planRevision: preview.planRevision, apply: true });
+    const archived = tools.getChat({ ...chat, archived: true });
+    assert.deepEqual(archived.lorebooks, ['Port']);
+    tools.restoreChat({ ...chat, revision: archived.revision, apply: true });
+    assert.deepEqual(tools.getChat(chat).lorebooks, ['Port']);
+});
 
 test('library tag deletion previews and preserves lore filters until they are explicitly updated', async t => {
     const { tools } = await fixture(t);

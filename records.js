@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const archiveFolder = '.silly-mcp-archive';
 export const revisionOf = bytes => createHash('sha256').update(bytes).digest('hex');
 export const decode = bytes => JSON.parse(bytes.toString('utf8'));
 export const encode = data => Buffer.from(JSON.stringify(data, null, 4));
@@ -29,13 +30,13 @@ export function listNames(directory, suffix) {
 export function readRecord(path) {
     const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-        const { size, mode } = fstatSync(file);
+        const { size, mode, mtimeMs } = fstatSync(file);
         if ((mode & constants.S_IFMT) !== constants.S_IFREG || size > MAX_FILE_BYTES) {
             throw new Error('Record must be a regular file up to 20 MiB.');
         }
         const bytes = readFileSync(file);
         if (bytes.length > MAX_FILE_BYTES) throw new Error('Record exceeds 20 MiB.');
-        return { bytes, revision: revisionOf(bytes), mode: mode & 0o777 };
+        return { bytes, revision: revisionOf(bytes), mode: mode & 0o777, mtimeMs };
     } finally {
         closeSync(file);
     }
