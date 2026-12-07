@@ -3,7 +3,7 @@ import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { profileTools } from '../server-plugin/profile.js';
+import { profileTools } from '../profile.js';
 
 test('MCP edits stay within the profile, are previewed by default, and reject stale revisions', async () => {
     const worlds = await mkdtemp(join(tmpdir(), 'silly-mcp-profile-'));
