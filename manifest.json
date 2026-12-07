@@ -1,0 +1,9 @@
+{
+  "display_name": "Admin Toolbox",
+  "author": "silly-mcp contributors",
+  "version": "0.1.0",
+  "homePage": "https://github.com/ztripez/silly-mcp",
+  "minimum_client_version": "1.19.1",
+  "js": "index.js",
+  "css": "style.css"
+}
