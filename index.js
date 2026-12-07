@@ -3,8 +3,9 @@ import {
     requireUnchanged, safeName, scriptFields, worldFromImport,
 } from './models.js';
 import * as st from './tavern.js';
+import * as regex from './regex.js';
 
-const TABS = { characters: 'Characters', lore: 'World Info', scripts: 'Scripts' };
+const TABS = { characters: 'Characters', lore: 'World Info', scripts: 'Scripts', regex: 'Regex', health: 'Library health' };
 const CARD_LABELS = {
     description: 'Description', first_mes: 'First greeting',
     alternate_greetings: 'Alternate greetings', world: 'Primary lorebook',
@@ -111,6 +112,7 @@ class Toolbox {
     indexedLore = new Map();
     selectedCards = new Set();
     selectedLore = new Set();
+    regexScope = 'global';
     busy = false;
 
     constructor(dialog) {
@@ -177,6 +179,7 @@ class Toolbox {
         this.script = null;
         this.selectedLore.clear();
         this.detail.replaceChildren();
+        this.dialog.classList.toggle('sat-no-sidebar', tab === 'health' || (tab === 'lore' && key === undefined && subkey === 'preview'));
         switch (tab) {
             case 'characters':
                 if (key) this.card = await st.getCard(key);
@@ -187,7 +190,8 @@ class Toolbox {
                     this.world = await st.getWorld(key);
                     if (this.indexedLore.has(key)) this.indexedLore.set(key, this.world);
                 }
-                this.renderWorld();
+                if (key === undefined && subkey === 'preview') this.renderActivation();
+                else this.renderWorld();
                 break;
             case 'scripts':
                 if (key) {
@@ -196,6 +200,13 @@ class Toolbox {
                     this.script = state;
                 }
                 this.renderScript();
+                break;
+            case 'regex':
+                this.regexState = await regex.inspectRegex(this.regexScope);
+                this.renderRegex();
+                break;
+            case 'health':
+                this.renderHealth(await st.inspectLibrary());
                 break;
         }
         this.renderTools();
@@ -210,8 +221,8 @@ class Toolbox {
             const { tab, key, subkey } = this;
             await this.refresh();
             const exists = tab === 'characters' ? this.cards.some(card => card.avatar === key)
-                : tab === 'lore' ? this.worlds.includes(key)
-                    : this.sets.some(set => set.name === key);
+                : tab === 'lore' ? key === undefined || this.worlds.includes(key)
+                    : tab !== 'scripts' || this.sets.some(set => set.name === key);
             await this.show(tab, exists ? key : undefined, exists ? subkey : undefined);
         });
         const tools = [refresh];
@@ -221,8 +232,9 @@ class Toolbox {
         } else if (this.tab === 'lore') {
             tools.push(this.action('New lorebook', () => this.createWorld()),
                 this.action('Import lorebook', () => this.pickFile('.json', file => this.importWorld(file))),
-                this.action('Index all lore for search', () => this.indexLore()));
-        } else {
+                this.action('Index all lore for search', () => this.indexLore()),
+                this.action('Preview activation', () => this.show('lore', undefined, 'preview')));
+        } else if (this.tab === 'scripts') {
             tools.push(this.action('New set', () => this.createSet(), { disabled: !st.quickReplies() }),
                 this.action('Import set', () => this.pickFile('.json', file => this.createSet(file)), { disabled: !st.quickReplies() }));
         }
@@ -277,7 +289,7 @@ class Toolbox {
                     options.push(row(label, name, id, open ? this.selectedLore : undefined));
                 }
             }
-        } else {
+        } else if (this.tab === 'scripts') {
             this.search.placeholder = 'Search sets and replies';
             for (const set of this.sets) {
                 const replies = set.qrList.filter(reply => searchable(query, set.name, reply.label, reply.message, reply.automationId));
@@ -288,6 +300,13 @@ class Toolbox {
                     }
                 }
             }
+        } else if (this.tab === 'regex') {
+            this.search.placeholder = 'Search Regex rules';
+            this.regexState.rules.forEach((rule, index) => {
+                if (searchable(query, rule.scriptName, rule.findRegex)) {
+                    options.push(row(rule.disabled ? `${rule.scriptName} (disabled)` : rule.scriptName, index));
+                }
+            });
         }
         this.list.replaceChildren(...(options.length ? options : [element('p', {}, 'No matches.')]));
     }
@@ -385,6 +404,7 @@ class Toolbox {
                 ...books.map(name => this.worlds.includes(name)
                     ? this.action(name, () => this.show('lore', name))
                     : element('span', { class: 'sat-error' }, `Missing lorebook: ${name}`))),
+            this.action('Edit additional lorebooks', () => this.editAuxiliaryBooks(avatar)),
             form);
     }
 
@@ -451,6 +471,7 @@ class Toolbox {
         const uses = st.worldUses(name, this.cards);
         const tools = element('div', { class: 'sat-actions' },
             this.action('Export JSON', () => download(`${name}.json`, data)),
+            this.action('Review lorebook rename', () => this.reviewRename(name, data)),
             this.action('New entry', () => {
                 this.subkey = null;
                 this.renderWorld();
@@ -620,6 +641,7 @@ class Toolbox {
         this.detail.replaceChildren(element('h3', {}, name),
             element('div', { class: 'sat-actions' },
                 this.action('Export set', () => download(`${name}.json`, state.live)),
+                this.action('Edit assignments', () => this.editAssignments(name)),
                 this.action('New reply', () => {
                     this.subkey = null;
                     this.renderScript();
@@ -701,6 +723,232 @@ class Toolbox {
         }
     }
 
+    renderHealth(audit) {
+        const { cards, assignments, automations, failed } = audit;
+        const section = (title, items) => element('section', {},
+            element('h4', {}, title),
+            items.length ? element('ul', {}, ...items.map(item => element('li', {}, item)))
+                : element('p', {}, 'None found.'));
+        this.detail.replaceChildren(
+            element('h3', {}, 'Library health'),
+            element('p', {}, 'Checks character lore links, Quick Reply assignments in the profile and active chat, and automation IDs in saved lorebooks.'),
+            section('Missing lorebooks', cards.map(({ card, name }) => this.action(
+                `${card.name} · ${name}`, () => this.show('characters', card.avatar)))),
+            section('Missing Quick Reply sets', assignments.map(item => this.action(
+                `${item.label} · ${item.name}`, () => this.openMissingAssignment(item)))),
+            section('Lore automation references', automations.map(item => this.action(
+                `${item.book} / ${item.label} · ${item.count} matches for ${item.automationId}`,
+                () => this.show('lore', item.book, item.id)))),
+        );
+        if (failed.length) this.report(`Could not inspect: ${failed.join(', ')}.`, true);
+    }
+
+    openMissingAssignment({ label, name, target }) {
+        const actions = [
+            this.action('Create missing set', () => this.createSet(undefined, name), { disabled: !st.quickReplies() }),
+        ];
+        if (this.cards.some(card => card.avatar === target)) {
+            actions.push(this.action('Open character', () => this.show('characters', target)));
+        }
+        this.detail.replaceChildren(element('h3', {}, name), element('p', {}, `Missing Quick Reply set assigned to ${label}.`),
+            element('p', {}, 'Reload SillyTavern after restoring the set to reload its saved assignments.'),
+            element('div', { class: 'sat-actions' }, ...actions));
+    }
+
+    editAuxiliaryBooks(avatar) {
+        const before = st.auxiliaryBooks(avatar);
+        const names = [...new Set([...before, ...this.worlds])];
+        this.detail.replaceChildren(element('h3', {}, 'Additional lorebooks'),
+            this.action('Back to character', () => this.show('characters', avatar)),
+            this.form(names.map((name, index) => field(String(index),
+                this.worlds.includes(name) ? name : `${name} (missing)`, before.includes(name), { type: 'checkbox' })),
+            'Review links', async values => {
+                const chosen = names.filter((_, index) => values.has(String(index)));
+                const diff = changes({ books: before }, { books: chosen }, { books: 'Additional lorebooks' });
+                if (!diff.length) return this.report('No changes to save.');
+                if (!await preview('Review lorebook links', diff)) return;
+                await st.saveAuxiliaryBooks(avatar, before, chosen);
+                await this.show('characters', avatar);
+                this.report('Additional lorebooks saved.');
+            }));
+    }
+
+    async reviewRename(name, data) {
+        const cards = await st.getCards();
+        const uses = st.worldUses(name, cards);
+        const rows = [
+            ...uses.labels.map(label => ({ label, before: name, after: 'Updated by SillyTavern' })),
+            ...uses.cards.flatMap(card => [
+                ...(card.data?.extensions?.world === name
+                    ? [{ label: `${card.name} · primary`, before: name, after: 'SillyTavern asks whether to update' }] : []),
+                ...(st.auxiliaryBooks(card.avatar).includes(name)
+                    ? [{ label: `${card.name} · additional`, before: name, after: 'Updated by SillyTavern' }] : []),
+            ]),
+            { label: 'Other chats and literal STscript references', before: name, after: 'Check and repair manually' },
+        ];
+        if (!await preview('Review lorebook rename', rows, {
+            apply: 'Open World Info editor',
+            message: 'Enter the new name using the Rename button in the World Info editor.',
+            backup: () => download(`${name}.json`, data),
+        })) return;
+        await st.currentWorld(name, data);
+        this.dialog.close();
+        st.openWorldInfoEditor(name);
+    }
+
+    renderActivation() {
+        const results = element('div', { 'aria-label': 'Activation results', 'aria-live': 'polite' });
+        this.detail.replaceChildren(element('h3', {}, 'Preview lore activation'),
+            element('p', {}, 'Uses the active chat’s lore links and context budget. Entries with probability settings can vary between previews.'),
+            this.form([
+                field('messages', 'Sample messages (one per line)', '', { multiline: true, required: true }),
+                field('history', 'Include recent chat messages', false, { type: 'checkbox' }),
+            ], 'Preview sample', async values => {
+                const messages = lines(values.get('messages'));
+                if (!messages.length) throw new Error('Enter at least one sample message.');
+                const entries = await st.previewWorldActivation(messages, values.has('history'));
+                results.replaceChildren(entries.length ? element('ul', {}, ...entries.map(entry =>
+                    element('li', {}, this.action(`${entry.book} / ${entry.name}`,
+                        () => this.show('lore', entry.book, entry.uid)), ` · ${entry.placement}`)))
+                    : element('p', {}, 'No lore entries activated.'));
+            }), results);
+    }
+
+    editAssignments(name) {
+        const targets = st.assignmentTargets();
+        const options = targets.map(([id, label]) => {
+            const state = st.assignmentState(name, id);
+            return [id, state.assigned ? `${label} (assigned)` : label];
+        });
+        this.detail.replaceChildren(element('h3', {}, `Assignments for ${name}`),
+            this.action('Back to set', () => this.show('scripts', name)),
+            this.form([field('target', 'Assignment target', 'global', { options })], 'Review assignment', async values => {
+                const target = text(values, 'target');
+                const before = st.assignmentState(name, target);
+                const label = targets.find(([id]) => id === target)?.[1];
+                if (!label) throw new Error('Choose an assignment target.');
+                if (!await preview('Review Quick Reply assignment', [
+                    { label, before: before.assigned ? 'Assigned' : 'Unassigned', after: before.assigned ? 'Unassigned' : 'Assigned' },
+                ], { message: before.assigned ? undefined : 'Assigned replies can run automatically when their triggers are enabled.' })) return;
+                await st.changeAssignment(name, target, before);
+                this.editAssignments(name);
+                this.report('Quick Reply assignment saved.');
+            }));
+    }
+
+    renderRegex() {
+        const scope = this.regexScope;
+        const state = this.regexState;
+        const index = this.key;
+        const selected = state.rules[index];
+        const scopes = element('div', { class: 'sat-actions', 'aria-label': 'Regex scope' },
+            ...Object.entries(regex.REGEX_SCOPES).map(([id, label]) => this.action(label, () => {
+                this.regexScope = id;
+                this.search.value = '';
+                return this.show('regex');
+            }, { 'aria-pressed': id === scope ? 'true' : 'false' })));
+        this.detail.replaceChildren(element('h3', {}, 'Regex'), scopes);
+        if (!state.target) {
+            this.detail.append(element('p', {}, 'Choose a character or generation preset in SillyTavern to edit this scope.'));
+            return;
+        }
+        const availability = scope !== 'global' && !state.target.allowed ? ' · rules require approval in the native Regex panel' : '';
+        this.detail.append(element('p', {}, state.target.label + availability),
+            element('div', { class: 'sat-actions' },
+                this.action('New rule', () => this.show('regex', null)),
+                this.action('Import rule', () => this.pickFile('.json', file => this.importRegex(file)))));
+        if (!selected && index !== null) {
+            this.detail.append(element('p', {}, 'Select a rule to edit or test it.'));
+            return;
+        }
+
+        const before = regex.regexFields(selected);
+        const labels = {
+            scriptName: 'Name', findRegex: 'Find Regex', replaceString: 'Replace with',
+            trimStrings: 'Trim strings', placement: 'Affects', disabled: 'Disabled',
+            markdownOnly: 'Change displayed text', promptOnly: 'Change outgoing prompt', runOnEdit: 'Run on edit',
+            substituteRegex: 'Find macro mode', minDepth: 'Minimum depth', maxDepth: 'Maximum depth',
+        };
+        const editor = this.form([
+            field('scriptName', labels.scriptName, before.scriptName, { required: true }),
+            field('findRegex', labels.findRegex, before.findRegex, { required: true }),
+            field('replaceString', labels.replaceString, before.replaceString, { multiline: true }),
+            field('trimStrings', 'Trim strings (one per line)', before.trimStrings.join('\n'), { multiline: true }),
+            element('fieldset', {}, element('legend', {}, labels.placement),
+                ...Object.entries(regex.REGEX_PLACEMENTS).map(([id, label]) =>
+                    field('placement_' + id, label, before.placement.includes(Number(id)), { type: 'checkbox' }))),
+            ...['disabled', 'markdownOnly', 'promptOnly', 'runOnEdit'].map(key =>
+                field(key, labels[key], before[key], { type: 'checkbox' })),
+            field('substituteRegex', labels.substituteRegex, before.substituteRegex,
+                { options: [[0, 'Literal'], [1, 'Expand macros'], [2, 'Expand and escape macros']] }),
+            field('minDepth', labels.minDepth, before.minDepth, { type: 'number' }),
+            field('maxDepth', labels.maxDepth, before.maxDepth, { type: 'number' }),
+        ], 'Review rule', async values => {
+            const after = regex.validateRegex(vals(values));
+            const diff = changes(before, after, labels);
+            if (selected && !diff.length) return this.report('No changes to save.');
+            if (!await preview('Review Regex changes', diff, {
+                message: !after.disabled && !after.markdownOnly && !after.promptOnly
+                    ? 'This rule can change stored chat text when applied by SillyTavern.' : undefined,
+            })) return;
+            const rules = [...state.rules];
+            const at = selected ? index : rules.length;
+            rules[at] = { ...selected, ...after, id: selected?.id ?? st.context().uuidv4() };
+            await regex.saveRegex(scope, state, rules);
+            await this.show('regex', at);
+            this.report('Regex rule saved.');
+        });
+
+        function vals(values) {
+            const number = key => text(values, key) === '' ? null : Number(values.get(key));
+            const placement = [...before.placement.filter(id => !Object.hasOwn(regex.REGEX_PLACEMENTS, id)),
+                ...Object.keys(regex.REGEX_PLACEMENTS).filter(id => values.has('placement_' + id)).map(Number)];
+            return {
+                scriptName: text(values, 'scriptName'), findRegex: text(values, 'findRegex'),
+                replaceString: text(values, 'replaceString'), trimStrings: lines(values.get('trimStrings')),
+                placement, disabled: values.has('disabled'), markdownOnly: values.has('markdownOnly'),
+                promptOnly: values.has('promptOnly'), runOnEdit: values.has('runOnEdit'),
+                substituteRegex: Number(values.get('substituteRegex')), minDepth: number('minDepth'), maxDepth: number('maxDepth'),
+            };
+        }
+
+        if (selected) {
+            this.detail.append(element('div', { class: 'sat-actions' },
+                this.action('Move up', () => this.moveRegex(index, index - 1), { disabled: index === 0 }),
+                this.action('Move down', () => this.moveRegex(index, index + 1), { disabled: index === state.rules.length - 1 }),
+                this.action('Export rule', () => download(`${selected.scriptName}.json`, selected))));
+        }
+        const sample = field('sample', 'Sample text', '', { multiline: true });
+        const output = element('pre', { class: 'sat-regex-output', 'aria-label': 'Regex result', 'aria-live': 'polite' });
+        this.detail.append(editor, element('h4', {}, 'Test one rule'),
+            element('p', {}, 'Tests the pattern and replacement on this sample. Only the match macro is expanded.'),
+            sample, this.action('Test rule', async () => {
+                output.textContent = '';
+                const result = await regex.testRegex(vals(new FormData(editor)), sample.querySelector('textarea').value);
+                output.textContent = result || '(Empty output)';
+            }), output);
+    }
+
+    async importRegex(file) {
+        const rule = regex.importRegexRule(await readJson(file));
+        if (!await preview('Import disabled Regex rule', [{ label: 'Rule', after: rule.scriptName }], { apply: 'Import rule' })) return;
+        const state = this.regexState;
+        await regex.saveRegex(this.regexScope, state, [...state.rules, rule]);
+        await this.show('regex', state.rules.length);
+        this.report('Regex rule imported disabled.');
+    }
+
+    async moveRegex(from, to) {
+        const state = this.regexState;
+        const rules = [...state.rules];
+        const [rule] = rules.splice(from, 1);
+        rules.splice(to, 0, rule);
+        if (!await preview('Review Regex order', [{ label: rule.scriptName, before: from + 1, after: to + 1 }])) return;
+        await regex.saveRegex(this.regexScope, state, rules);
+        await this.show('regex', to);
+        this.report('Regex order saved.');
+    }
+
     chatTarget() {
         const { getCurrentChatId, groupId, characterId, characters, groups } = st.context();
         const id = getCurrentChatId();
@@ -710,9 +958,9 @@ class Toolbox {
                 : characters[characterId]?.name ?? id };
     }
 
-    async createSet(file) {
+    async createSet(file, missingName) {
         const source = file ? await readJson(file) : { version: 2, qrList: [] };
-        const proposed = file ? String(source?.name || fileStem(file.name)) : '';
+        const proposed = file ? String(source?.name || fileStem(file.name)) : missingName ?? '';
         const name = await this.askName(file ? 'Name imported Quick Reply set' : 'New Quick Reply set', proposed);
         if (!name) return;
         const data = inactiveScriptSet(source, name);

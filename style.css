@@ -131,3 +131,15 @@
         gap: .25rem;
     }
 }
+
+.sat-no-sidebar .sat-main {
+    display: block;
+    overflow: auto;
+}
+.sat-no-sidebar .sat-sidebar {
+    display: none;
+}
+.sat-regex-output {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}

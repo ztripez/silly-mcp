@@ -1,8 +1,13 @@
 import { saveSettings } from '/script.js';
 import { addTagsToEntity } from '/scripts/tags.js';
 import {
-    createWorldInfoEntry, selected_world_info, world_info, worldInfoCache,
+    charSetAuxWorlds, checkWorldInfo, createWorldInfoEntry, openWorldInfoEditor,
+    selected_world_info, world_info, world_info_include_names, worldInfoCache,
 } from '/scripts/world-info.js';
+import { NOTE_MODULE_NAME } from '/scripts/authors-note.js';
+import { QuickReplyConfig } from '/scripts/extensions/quick-reply/src/QuickReplyConfig.js';
+import { QuickReplySetLink } from '/scripts/extensions/quick-reply/src/QuickReplySetLink.js';
+import { automationFindings, missingAssignments } from './library.js';
 import { QuickReply } from '/scripts/extensions/quick-reply/src/QuickReply.js';
 import { QuickReplySet } from '/scripts/extensions/quick-reply/src/QuickReplySet.js';
 import {
@@ -34,6 +39,7 @@ export const getCard = avatar_url => json('characters/get', { avatar_url });
 export const getWorldNames = async () => (await json('worldinfo/list')).map(book => book.file_id);
 export const getWorld = name => json('worldinfo/get', { name });
 const getSettings = () => json('settings/get');
+export const persistedProfileSettings = async () => JSON.parse((await getSettings()).settings);
 const getSavedSets = async () => (await getSettings()).quickReplyPresets ?? [];
 
 export function cardTags(card) {
@@ -124,9 +130,7 @@ export async function tagCards(avatars, tag, reviewed) {
 
 export function booksForCard(card) {
     const primary = card.data?.extensions?.world;
-    const basename = card.avatar.replace(/\.png$/i, '');
-    const extra = world_info.charLore?.find(item => item.name === basename)?.extraBooks ?? [];
-    return [...new Set([primary, ...extra].filter(Boolean))];
+    return [...new Set([primary, ...auxiliaryBooks(card.avatar)].filter(Boolean))];
 }
 
 export function worldUses(name, cards) {
@@ -270,4 +274,155 @@ export function matchingScripts(automationId) {
     return getSets().flatMap(set => set.qrList
         .filter(reply => reply.automationId === automationId)
         .map(reply => ({ name: set.name, id: reply.id, label: reply.label })));
+}
+
+export function auxiliaryBooks(avatar) {
+    return [...(world_info.charLore?.find(item => item.name === avatar.replace(/\.png$/i, ''))?.extraBooks ?? [])];
+}
+
+export async function saveAuxiliaryBooks(avatar, before, after) {
+    await getCard(avatar);
+    const available = await getWorldNames();
+    if (after.some(name => !before.includes(name) && !available.includes(name))) {
+        throw new Error('An added lorebook is no longer available.');
+    }
+    requireUnchanged(before, auxiliaryBooks(avatar), 'Additional lorebooks');
+    if (context().menuType === 'create') throw new Error('Close the SillyTavern character creation form before editing linked lore.');
+    charSetAuxWorlds(avatar.replace(/\.png$/i, ''), after);
+    await saveSettings();
+    const settings = JSON.parse((await getSettings()).settings);
+    const saved = settings.world_info_settings?.world_info?.charLore
+        ?.find(item => item.name === avatar.replace(/\.png$/i, ''))?.extraBooks ?? [];
+    if (!equal(saved, after)) throw new Error('The saved lore links could not be confirmed.');
+}
+
+export async function inspectLibrary() {
+    const [cards, names, response] = await Promise.all([getCards(), getWorldNames(), getSettings()]);
+    const books = [];
+    const failed = [];
+    for (const name of names) {
+        try {
+            const { entries } = await getWorld(name);
+            if (!entries || typeof entries !== 'object') throw new Error('Invalid entries.');
+            books.push([name, entries]);
+        } catch {
+            failed.push(name);
+        }
+    }
+    const sets = response.quickReplyPresets ?? [];
+    const config = JSON.parse(response.settings).extension_settings?.quickReplyV2;
+    const assignments = missingAssignments(config, context().chatMetadata?.quickReply,
+        new Set(sets.map(set => set.name)), cards);
+
+    return {
+        cards: cards.flatMap(card => booksForCard(card).filter(name => !names.includes(name)).map(name => ({ card, name }))),
+        assignments,
+        automations: automationFindings(books, sets),
+        failed,
+    };
+}
+
+export function assignmentTargets() {
+    const { characters, getCurrentChatId } = context();
+    return [
+        ['global', 'Global'],
+        ...(getCurrentChatId() ? [['chat', 'Active chat']] : []),
+        ...characters.map(card => [card.avatar, card.name]),
+    ];
+}
+
+function assignmentConfig(target) {
+    const settings = quickReplies().settings;
+    if (target === 'global') return settings.config;
+    if (target === 'chat') return settings.chatConfig;
+    return Object.hasOwn(settings.characterConfigs, target) ? settings.characterConfigs[target] : undefined;
+}
+
+export function assignmentState(name, target) {
+    const { getCurrentChatId, characters, characterId, groupId, chatMetadata } = context();
+    const config = assignmentConfig(target);
+    const chatAssigned = target === 'chat' && chatMetadata?.quickReply?.setList?.some(link => link.set === name);
+    return {
+        assigned: config?.setList.some(link => link.set?.name === name) ?? Boolean(chatAssigned),
+        chat: target === 'chat' ? [getCurrentChatId(), groupId ?? characters[characterId]?.avatar] : null,
+    };
+}
+
+export async function changeAssignment(name, target, before) {
+    requireUnchanged(before, assignmentState(name, target), 'This Quick Reply assignment');
+    if (!assignmentTargets().some(([id]) => id === target)) throw new Error('The assignment target is no longer available.');
+    const api = quickReplies();
+    const set = api.getSetByName(name);
+    if (!set || !(await getSavedSets()).some(item => item.name === name)) {
+        throw new Error('This Quick Reply set is no longer available.');
+    }
+    requireUnchanged(before, assignmentState(name, target), 'This Quick Reply assignment');
+
+    const settings = api.settings;
+    let config = assignmentConfig(target);
+    if (!config) {
+        if (target === 'chat') {
+            config = QuickReplyConfig.from({ ...structuredClone(context().chatMetadata.quickReply ?? {}), scope: 'chat' });
+            settings.chatConfig = config;
+        } else {
+            config = QuickReplyConfig.from({ scope: 'character', setList: [] });
+            settings.hookConfig(config);
+            settings.characterConfigs[target] = config;
+        }
+    }
+    if (before.assigned) {
+        config.setList = config.setList.filter(link => link.set !== set);
+    } else {
+        const link = QuickReplySetLink.from({ set: name, isVisible: true });
+        config.hookQuickReplyLink(link);
+        config.setList.push(link);
+    }
+    api.settingsUi.rerender();
+    if (target === 'chat') {
+        context().chatMetadata.quickReply = config.toJSON();
+        await context().saveMetadata();
+        settings.onSave?.();
+    } else {
+        // Persist profile assignments without rewriting the active chat metadata.
+        context().extensionSettings.quickReplyV2 = settings.toJSON();
+        settings.onSave?.();
+        await saveSettings();
+        const saved = JSON.parse((await getSettings()).settings).extension_settings?.quickReplyV2;
+        const links = target === 'global' ? saved?.config : saved?.characterConfigs?.[target];
+        if ((links?.setList.some(link => link.set === name) ?? false) === before.assigned) {
+            throw new Error('The saved Quick Reply assignment could not be confirmed.');
+        }
+    }
+}
+
+export { openWorldInfoEditor };
+
+const placements = ['Before character', 'After character', 'Top of Author’s Note', 'Bottom of Author’s Note',
+    'At chat depth', 'Top of examples', 'Bottom of examples', 'Outlet'];
+
+export async function previewWorldActivation(messages, includeHistory) {
+    const { chat, getCurrentChatId, getCharacterCardFields, maxContext, extensionPrompts, name1 } = context();
+    if (!getCurrentChatId()) throw new Error('Open a chat to preview its World Info settings.');
+    if (document.body.dataset.generating === 'true') throw new Error('Wait for generation to finish before previewing.');
+    const history = includeHistory ? chat.filter(message => !message.is_system).map(message =>
+        world_info_include_names ? `${message.name}: ${message.mes}` : message.mes) : [];
+    const sample = messages.map(message => world_info_include_names ? `${name1}: ${message}` : message);
+    const { persona, description, personality, charDepthPrompt, scenario, creatorNotes } = getCharacterCardFields();
+    const noteBefore = extensionPrompts[NOTE_MODULE_NAME];
+
+    try {
+        const result = await checkWorldInfo([...history, ...sample].reverse(), maxContext, true, {
+            personaDescription: persona, characterDescription: description, characterPersonality: personality,
+            characterDepthPrompt: charDepthPrompt, scenario, creatorNotes, trigger: 'normal',
+        });
+        return [...result.allActivatedEntries].map(entry => ({
+            book: entry.world, uid: String(entry.uid), name: entry.comment || `Entry #${entry.uid}`,
+            placement: entry.position === 4 ? `At chat depth ${entry.depth ?? 4}`
+                : entry.position === 7 ? `Outlet: ${entry.outletName || 'Unnamed'}`
+                    : placements[entry.position] ?? 'Default placement',
+        }));
+    } finally {
+        if (noteBefore === undefined) delete extensionPrompts[NOTE_MODULE_NAME];
+        else extensionPrompts[NOTE_MODULE_NAME] = noteBefore;
+    }
 }
