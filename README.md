@@ -6,21 +6,48 @@ own session and persistence APIs. SillyTavern 1.19.1 is the minimum tested
 version.
 
 For programmatic access, the [companion MCP server plugin](#mcp-server)
-provides a Streamable HTTP endpoint at `http://127.0.0.1:8755/mcp`.
+provides Streamable HTTP at `/api/plugins/silly-mcp/mcp` on your SillyTavern URL.
 
 ## Install
 
-- **From Git.** Open **Extensions → Install extension**, paste
-  `https://github.com/ztripez/silly-mcp.git`, and choose **Install just for me**.
-  To install a specific release, enter its tag in the optional branch or tag field.
-- **From this checkout.** Inside your SillyTavern data root, create
-  `<user-handle>/extensions/silly-mcp/` and copy in `manifest.json`,
-  `index.js`, `models.js`, `tavern.js`, `library.js`, `regex.js`,
-  `regex-worker.js`, and `style.css`. The usual data root and profile are
-  `data` and `default-user`.
+On the SillyTavern host, run the installer as the account that runs SillyTavern.
 
-Reload SillyTavern. Open **Extensions → Open Admin Toolbox**. To turn it off,
-use **Extensions → Manage extensions**.
+```sh
+git clone https://github.com/ztripez/silly-mcp.git
+cd silly-mcp
+node install.mjs /path/to/SillyTavern
+```
+
+The installer copies the toolbox and server plugin, installs the plugin's
+npm dependencies, and enables server plugins. Restart SillyTavern, then open
+**Extensions → Open Admin Toolbox**. For a server-only install, add
+`--server-only`.
+If you previously installed the browser extension from Git, the installer
+also upgrades that copy and saves the previous installation.
+
+If SillyTavern uses a custom `--configPath` or `--dataRoot`, pass the matching
+`--config` or `--data-root` to the installer. To select a user besides
+`default-user`, pass `--profile <handle>`.
+
+For Docker, run the installer inside the SillyTavern container so it uses
+the mounted config, plugin, and data directories. From the project checkout
+on the Docker host, replace the container, user, or application path below
+if they differ in your setup.
+
+```sh
+git archive HEAD | docker exec --user node -i sillytavern sh -c '
+    set -e
+    install_dir=$(mktemp -d)
+    trap "rm -rf -- \"\$install_dir\"" EXIT
+    tar -xf - -C "$install_dir"
+    node "$install_dir/install.mjs" /home/node/app
+'
+docker restart sillytavern
+```
+
+For the browser tools alone, **Extensions → Install extension** accepts
+`https://github.com/ztripez/silly-mcp.git`. The toolbox’s **MCP** tab shows
+the endpoint URL once the server plugin is loaded.
 
 ## Use
 
@@ -64,34 +91,22 @@ The browser extension loads directly from the files in the manifest.
 
 ## MCP server
 
-The companion SillyTavern server plugin serves **Streamable HTTP** at
-`http://127.0.0.1:8755/mcp`. It runs from the SillyTavern server process,
-independently of the browser editor. It requires Node.js 22 or later.
+The server plugin mounts its **Streamable HTTP** endpoint at
+`/api/plugins/silly-mcp/mcp` on the existing SillyTavern address. For example,
+if SillyTavern is at `https://tavern.example.com`, the endpoint is
+`https://tavern.example.com/api/plugins/silly-mcp/mcp`. It uses the same
+network, TLS, and authentication settings as SillyTavern.
 
-1. Copy the contents of `server-plugin/` into a runtime directory outside the
-   source checkout and run `npm ci` there. Place that directory in
-   `<SillyTavern>/plugins/silly-mcp`, or link it from there.
-2. Set `enableServerPlugins: true` in SillyTavern's `config.yaml`. Set
-   `SILLY_MCP_PROFILE` to the profile handle (`default-user` for installations
-   without user accounts), and `SILLY_MCP_TOKEN_FILE` to a private file
-   containing a random token. For example, generate one with
-   `umask 077; openssl rand -hex 32 > /private/path/silly-mcp-token`.
-   Start SillyTavern with those environment variables.
-3. Sign in as a SillyTavern administrator and open **Extensions → Open Admin
-   Toolbox → MCP Settings**. Set the bind address and port, save, then restart
-   SillyTavern to apply the change. The defaults are `127.0.0.1` and `8755`.
-   To connect from another machine, enter the SillyTavern host's LAN IP, such
-   as `192.168.1.50`. Use `0.0.0.0` for all IPv4 interfaces or `::` for all
-   IPv6 interfaces. The form shows the running listener separately from saved
-   settings. If the server sets `SILLY_MCP_BIND` or `SILLY_MCP_PORT`, that value
-   takes precedence. Remove the environment override and restart to edit the
-   field from the form.
-4. In your MCP client, choose Streamable HTTP and enter the endpoint URL.
-   Send the token using the `Authorization: Bearer …` header. The token grants
-   read and edit access to the configured profile. Connect using the host's
-   actual IP, for example `http://192.168.1.50:8755/mcp`, even when the server
-   binds to a wildcard address. Use this HTTP endpoint on a trusted network
-   because the bearer token travels without transport encryption.
+MCP calls use the SillyTavern profile authenticated by the request. When user
+accounts are enabled, sign in through SillyTavern and pass the session cookie
+with your MCP requests. Obtain the CSRF token from `GET /csrf-token` using
+that same session and send it as `X-CSRF-Token` with each MCP POST. Retain the
+cookies returned by that endpoint. If your deployment also uses HTTP Basic
+authentication, include the same Basic credentials used for SillyTavern.
+
+Existing installations can upgrade by rerunning the installer and restarting
+SillyTavern. Point clients to the new route and use SillyTavern authentication.
+The plugin no longer reads its previous bind, port, profile, or token settings.
 
 Use `profile_info` to confirm which profile is connected. The endpoint exposes
 list and get tools for character cards, lorebooks, and Quick Reply sets.

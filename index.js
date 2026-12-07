@@ -7,7 +7,7 @@ import * as regex from './regex.js';
 
 const TABS = {
     characters: 'Characters', lore: 'World Info', scripts: 'Scripts',
-    regex: 'Regex', health: 'Library health', mcp: 'MCP Settings',
+    regex: 'Regex', health: 'Library health', mcp: 'MCP',
 };
 const CARD_LABELS = {
     description: 'Description', first_mes: 'First greeting',
@@ -42,8 +42,8 @@ function download(name, data) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function field(name, label, value, { multiline = false, options, type = 'text', required = false, disabled = false, min, max } = {}) {
-    const attributes = { name, required, disabled, min, max };
+function field(name, label, value, { multiline = false, options, type = 'text', required = false } = {}) {
+    const attributes = { name, required };
     let input;
     if (options) {
         input = element('select', attributes,
@@ -213,9 +213,9 @@ class Toolbox {
                 this.renderHealth(await st.inspectLibrary());
                 break;
             case 'mcp':
-                this.detail.append(element('h3', {}, 'MCP Settings'));
+                this.detail.append(element('h3', {}, 'MCP'));
                 try {
-                    this.renderMcpSettings(await st.getMcpSettings());
+                    this.renderMcpEndpoint(await st.getMcpStatus());
                 } catch (error) {
                     this.report(error.message, true);
                 }
@@ -366,38 +366,13 @@ class Toolbox {
         return form;
     }
 
-    renderMcpSettings({ settings, overrides, active }) {
-        const needsRestart = !active || active.bind !== settings.bind || active.port !== settings.port;
-        const activeHost = active?.bind.includes(':') ? `[${active.bind}]` : active?.bind;
-        const form = this.form([
-            field('bind', 'Bind address', settings.bind, { required: true, disabled: overrides.bind }),
-            ...(overrides.bind ? [element('small', {}, 'Controlled by SILLY_MCP_BIND.')] : []),
-            field('port', 'Port', settings.port, { type: 'number', required: true, disabled: overrides.port, min: 1, max: 65535 }),
-            ...(overrides.port ? [element('small', {}, 'Controlled by SILLY_MCP_PORT.')] : []),
-        ], 'Save settings', async values => {
-            const patch = {};
-            if (values.has('bind') && text(values, 'bind').trim() !== settings.bind) {
-                patch.bind = text(values, 'bind').trim();
-            }
-            if (values.has('port') && Number(values.get('port')) !== settings.port) {
-                patch.port = Number(values.get('port'));
-            }
-            if (!Object.keys(patch).length) return this.report('No changes to save.');
-            const saved = await st.saveMcpSettings(patch);
-            this.renderMcpSettings(saved);
-            const current = saved.active;
-            const pending = !current || current.bind !== saved.settings.bind || current.port !== saved.settings.port;
-            this.report(pending ? 'Saved. Restart SillyTavern to apply.' : 'Settings saved.');
-        });
-        form.querySelector('button[type="submit"]').disabled = overrides.bind && overrides.port;
-
-        this.detail.replaceChildren(
-            element('h3', {}, 'MCP Settings'),
-            element('p', {}, active ? `Listening on ${activeHost}:${active.port}.` : 'The MCP listener is stopped.'),
-            element('p', {}, needsRestart && active
-                ? 'The saved address or port will apply after a SillyTavern restart.'
-                : 'Changes apply after a SillyTavern restart.'),
-            form,
+    renderMcpEndpoint({ endpoint, profile }) {
+        const url = new URL(endpoint, window.location.origin).href;
+        this.detail.append(
+            element('p', {}, 'Streamable HTTP endpoint'),
+            element('code', {}, url),
+            element('p', {}, `SillyTavern profile: ${profile}`),
+            element('p', {}, 'MCP requests use your SillyTavern session and CSRF token.'),
         );
     }
 

@@ -42,17 +42,17 @@ const getSettings = () => json('settings/get');
 export const persistedProfileSettings = async () => JSON.parse((await getSettings()).settings);
 const getSavedSets = async () => (await getSettings()).quickReplyPresets ?? [];
 
-const mcpSettingsPath = 'plugins/silly-mcp/settings';
+const mcpStatusPath = 'plugins/silly-mcp/status';
 
-export async function getMcpSettings() {
-    const response = await fetch('/api/' + mcpSettingsPath, { cache: 'no-store' });
-    if (response.status === 403) throw new Error('Sign in as a SillyTavern administrator to manage MCP settings.');
-    if (response.status === 404) throw new Error('Install and enable the SillyTavern MCP server plugin to manage its settings.');
-    if (!response.ok) throw new Error('MCP settings could not be loaded. Check the SillyTavern server logs.');
+export async function getMcpStatus() {
+    const response = await fetch('/api/' + mcpStatusPath, { cache: 'no-store' });
+    if (response.status === 403) throw new Error('Sign in to SillyTavern to check the MCP endpoint.');
+    if (response.status === 404) {
+        throw new Error('Run install.mjs from the Admin Toolbox checkout on the SillyTavern server, then restart SillyTavern.');
+    }
+    if (!response.ok) throw new Error('The MCP plugin status could not be loaded. Check the SillyTavern server logs.');
     return response.json();
 }
-
-export const saveMcpSettings = settings => json(mcpSettingsPath, settings);
 
 export function cardTags(card) {
     const { tags, tagMap } = context();
