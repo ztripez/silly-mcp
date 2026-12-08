@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { lifecycleTools } from '../lifecycle.js';
 import { profileTools } from '../profile.js';
+import { chatTools } from '../chats.js';
+import { configuredChatCompletion } from '../generation.js';
 import { decode, encode, readRecord } from '../records.js';
 
 async function fixture(t) {
@@ -57,6 +60,84 @@ test('archived chat bindings follow lorebook renames', async t => {
     assert.deepEqual(archived.lorebooks, ['Port']);
     tools.restoreChat({ ...chat, revision: archived.revision, apply: true });
     assert.deepEqual(tools.getChat(chat).lorebooks, ['Port']);
+});
+
+test('generation sends character and matching lore and saves both turns only at the expected revision', async t => {
+    const { directories, tools } = await fixture(t);
+    const owner = { type: 'character', name: 'captain' };
+    const address = { owner, name: 'arrival' };
+    const chatPath = join(directories.chats, owner.name, 'arrival.jsonl');
+    tools.createCharacter({
+        name: owner.name, fields: { name: 'Captain', description: '{{char}} guards the harbor.', first_mes: 'Hello {{user}}.' }, apply: true,
+    });
+    const book = tools.createLorebook({ name: 'Harbor', apply: true });
+    const lore = tools.createLoreEntry({
+        name: 'Harbor', revision: book.revision, fields: { key: ['pier'], content: 'The pier closes at dusk.', matchWholeWords: true }, apply: true,
+    });
+    tools.createLoreEntry({
+        name: 'Harbor', revision: lore.revision, fields: { key: ['pier'], content: 'Disabled lore.', disable: true }, apply: true,
+    });
+    const chat = tools.createChat({ ...address, apply: true });
+    const linked = tools.linkLorebook({
+        scope: { type: 'chat', character: owner.name, name: address.name },
+        name: 'Harbor', active: true, revision: chat.revision, apply: true,
+    });
+
+    let behavior;
+    const requests = [];
+    const backend = createServer(async (request, response) => {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        requests.push({ path: request.url, auth: request.headers.authorization, ...JSON.parse(Buffer.concat(chunks)) });
+        if (behavior === 'conflict') {
+            const existing = await readFile(chatPath, 'utf8');
+            await writeFile(chatPath, existing + '{"mes":"Native save","is_user":true}\n');
+        }
+        if (behavior === 'error') {
+            response.writeHead(503).end('offline');
+            return;
+        }
+        response.end(JSON.stringify({ choices: [{ message: { content: 'Mind the tide.' } }] }));
+    });
+    await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => backend.close(resolve)));
+    const complete = configuredChatCompletion({
+        SILLY_MCP_CHAT_COMPLETIONS_URL: 'http://127.0.0.1:' + backend.address().port + '/v1/chat/completions',
+        SILLY_MCP_CHAT_MODEL: 'mock-model', SILLY_MCP_CHAT_API_KEY: 'mock-key',
+    });
+    const { generateChat } = chatTools(directories, {
+        directory: directories.characters, suffix: '.png', decode,
+    }, complete);
+    const input = { ...address, revision: linked.revision, message: 'Where is the pier?', userName: 'Alex' };
+    const preview = await generateChat(input);
+    assert.equal(preview.saveStatus, 'not_requested');
+    assert.equal(tools.getChat(address).messageCount, 0);
+    assert.equal(requests[0].path, '/v1/chat/completions');
+    assert.equal(requests[0].model, 'mock-model');
+    assert.equal(requests[0].auth, 'Bearer mock-key');
+    assert.match(requests[0].messages[0].content, /The pier closes at dusk.*Captain guards the harbor/s);
+    assert.doesNotMatch(requests[0].messages[0].content, /Disabled lore/);
+    assert.deepEqual(requests[0].messages.slice(1), [
+        { role: 'assistant', content: 'Hello Alex.' },
+        { role: 'user', content: input.message },
+    ]);
+
+    behavior = 'error';
+    await assert.rejects(generateChat({ ...input, save: true }), /HTTP 503/);
+    assert.equal(tools.getChat(address).revision, linked.revision);
+    behavior = 'conflict';
+    const conflict = await generateChat({ ...input, save: true });
+    assert.equal(conflict.reply, 'Mind the tide.');
+    assert.equal(conflict.saveStatus, 'conflict');
+    assert.equal(tools.getChat(address).messageCount, 1);
+    await assert.rejects(generateChat(input), /saved record changed/);
+    assert.equal(requests.length, 3);
+
+    behavior = undefined;
+    const saved = await generateChat({ ...input, revision: tools.getChat(address).revision, save: true });
+    const reopened = tools.getChat(address);
+    assert.equal(saved.revision, reopened.revision);
+    assert.deepEqual(reopened.messages.map(item => item.data.mes), ['Native save', input.message, 'Mind the tide.']);
 });
 
 test('library tag deletion previews and preserves lore filters until they are explicitly updated', async t => {

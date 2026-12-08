@@ -80,7 +80,7 @@ SILLY_TAVERN_URL=http://127.0.0.1:8000 node examples/connect.mjs
 | Quick Replies | `quick_reply_search`, `quick_reply_get`, `quick_reply_create`, `quick_reply_update`, `quick_reply_delete` |
 | Activation and references | `bindings_get`, `lorebook_link`, `quick_reply_enable`, `quick_reply_set_link`, `record_references` |
 | Chat discovery | `chat_group_list`, `chat_list`, `chat_search`, `chat_get` |
-| Chat sessions | `chat_create`, `chat_message_append`, `chat_fork`, `chat_rename`, `chat_archive`, `chat_restore`, `chat_set_default` |
+| Chat sessions | `chat_create`, `chat_message_append`, `chat_generate`, `chat_fork`, `chat_rename`, `chat_archive`, `chat_restore`, `chat_set_default` |
 | Recovery | `record_archive`, `archive_list`, `record_restore` |
 
 Writes preview by default. Pass `apply: true` to save. For existing records,
@@ -147,6 +147,29 @@ to select the saved chat for the next time its character or group opens.
 If cleanup is interrupted after a chat move, retry the same operation with
 the original revision while the original and destination still exist.
 
+### Generate a reply
+
+Configure an OpenAI-compatible Chat Completion endpoint on the SillyTavern
+server. Set `SILLY_MCP_CHAT_COMPLETIONS_URL` to the full completion URL
+(including its path), `SILLY_MCP_CHAT_MODEL` to the model ID, and
+`SILLY_MCP_CHAT_API_KEY` if the backend requires a bearer key. Restart
+SillyTavern after changing these variables. This backend is shared by
+authenticated MCP profiles. Each call uses the signed-in profile's chat data.
+
+Call `chat_generate` with a character `owner`, chat `name`, the `revision`
+from `chat_get`, and the user text in `message`. An optional `userName`
+overrides the last saved user's name. Each call sends a request to the model.
+Add `save: true` to save the user turn and reply together. If the chat changes
+during generation, the tool returns the reply with `saveStatus: "conflict"`.
+
+The server builds a text prompt from the character card, recent saved turns,
+and matching global, character, extra character, and chat lorebooks. Lore
+support covers always-on entries, literal keywords, secondary keys, character
+and tag filters, and before/after character placement. The tool uses a bounded
+text context and skips advanced rules such as regex, recursion, timed effects,
+and other insertion positions. Browser presets, extensions, and Quick Reply
+triggers are outside this generation path.
+
 ### Import and export
 
 Character export returns JSON or a base64 PNG with current linked lore.
@@ -181,3 +204,7 @@ node --test test/sillytavern.test.mjs
 Set `SILLY_TAVERN_TEST_PASSWORD` and `SILLY_TAVERN_TEST_OTHER_PASSWORD` in the
 environment if the test profiles require passwords. The integration test
 writes fixtures and bindings to both profiles.
+
+To include the generation integration test, point the disposable server at a
+mock Chat Completion backend and set `SILLY_TAVERN_TEST_GENERATION=1` when
+running the test.

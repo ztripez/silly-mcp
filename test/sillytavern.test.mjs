@@ -241,3 +241,26 @@ test('character and group chat sessions round-trip through native SillyTavern', 
     assert.equal(restored[1].original_avatar, avatar_url);
     assert.equal(restored[1].mes, 'I am here.');
 });
+
+test('a generated turn reopens through the native chat API', {
+    skip: !origin || !process.env.SILLY_TAVERN_TEST_GENERATION,
+    timeout: 45_000,
+}, async t => {
+    const { connectSillyTavern } = await import('../examples/connect.mjs');
+    const connection = await connectSillyTavern({
+        origin, handle: process.env.SILLY_TAVERN_TEST_HANDLE ?? 'default-user',
+        password: process.env.SILLY_TAVERN_TEST_PASSWORD,
+    });
+    t.after(() => connection.client.close());
+    const call = callFor(connection);
+    const character = 'mcp-generated-' + randomUUID().slice(0, 8);
+    const name = 'generation';
+    const owner = { type: 'character', name: character };
+    const message = 'Hello from the generation test.';
+    await call('character_create', { name: character, fields: { name: 'Chat captain' }, apply: true });
+    const chat = await call('chat_create', { owner, name, apply: true });
+    const result = await call('chat_generate', { owner, name, revision: chat.revision, message, save: true });
+    assert.equal(result.saveStatus, 'saved');
+    const reopened = await (await post(connection, 'chats/get', { avatar_url: character + '.png', file_name: name })).json();
+    assert.deepEqual(reopened.slice(1).map(row => [row.is_user, row.mes]), [[true, message], [false, result.reply]]);
+});

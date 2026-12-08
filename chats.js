@@ -3,8 +3,9 @@ import { linkSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { chatBindings } from './links.js';
+import { buildChatPrompt, configuredChatCompletion } from './generation.js';
 import {
-    archiveFolder, createRecord, decode, encode, filename, listNames, readRecord, requireFreeName, requireRevision, updateRecord,
+    archiveFolder, createRecord, decode, encode, filename, listNames, readRecord, requireFreeName, requireRevision, RevisionConflict, updateRecord,
 } from './records.js';
 
 const suffix = '.jsonl';
@@ -67,22 +68,26 @@ function chatBytes(header, lines = []) {
     return Buffer.from([JSON.stringify(header), ...lines].join('\n') + '\n');
 }
 
-function appendBytes(bytes, document, message) {
-    const encoded = JSON.stringify(message);
+function appendBytes(bytes, document, messages) {
+    const encoded = messages.map(message => JSON.stringify(message));
     if (!object(document.header?.chat_metadata)) {
         const header = { ...document.header, ...newHeader(document.metadata) };
-        return chatBytes(header, [...document.lines, encoded]);
+        return chatBytes(header, [...document.lines, ...encoded]);
     }
     const newline = bytes.indexOf(10);
     const separator = newline > 0 && bytes[newline - 1] === 13 ? '\r\n' : '\n';
-    return Buffer.concat([bytes, Buffer.from((bytes.at(-1) === 10 ? '' : separator) + encoded + separator)]);
+    return Buffer.concat([bytes, Buffer.from((bytes.at(-1) === 10 ? '' : separator) + encoded.join(separator) + separator)]);
+}
+
+function messageRow(name, isUser, text) {
+    return { name, is_user: isUser, is_system: false, send_date: new Date().toISOString(), mes: text, extra: {} };
 }
 
 function sameFile(first, second) {
     return first?.isFile() && second?.isFile() && first.dev === second.dev && first.ino === second.ino;
 }
 
-export function chatTools(directories, card) {
+export function chatTools(directories, card, complete = configuredChatCompletion()) {
     function readOwner(owner) {
         const group = owner.type === 'group';
         const id = group ? owner.id : owner.name;
@@ -316,12 +321,40 @@ export function chatTools(directories, card) {
             return updateRecord(address(owner, name), revision, apply, bytes => {
                 const document = chatDocument(bytes, fallbackMetadata(owner, name));
                 const row = {
-                    name: speaker, is_user: message.role === 'user', is_system: false,
-                    send_date: new Date().toISOString(), mes: message.text, extra: {},
+                    ...messageRow(speaker, message.role === 'user', message.text),
                     ...(avatar && { original_avatar: avatar, force_avatar: '/thumbnail?type=avatar&file=' + encodeURIComponent(avatar) }),
                 };
-                return { owner: reference, name, index: document.messages.length, bytes: appendBytes(bytes, document, row) };
+                return { owner: reference, name, index: document.messages.length, bytes: appendBytes(bytes, document, [row]) };
             });
+        },
+        async generateChat({ owner: reference, name, revision, message, userName, save = false }, signal) {
+            if (reference.type !== 'character') throw new Error('Chat generation requires a one-on-one character chat.');
+            const owner = readOwner(reference);
+            const path = address(owner, name);
+            const record = requireRevision(path, revision);
+            const document = chatDocument(record.bytes);
+            const speaker = userName ?? document.messages.findLast(row => row.is_user && row.name)?.name ?? 'User';
+            const prompt = buildChatPrompt(directories, {
+                character: owner.id, card: owner.data, metadata: document.metadata,
+                messages: document.messages, userName: speaker, text: message,
+            });
+            const user = messageRow(speaker, true, message);
+            const reply = await complete(prompt.messages, signal);
+            const result = { owner: reference, name, reply, matchedLore: prompt.matchedLore };
+            signal?.throwIfAborted();
+            if (!save) return { ...result, revision, saved: false, saveStatus: 'not_requested' };
+            try {
+                const assistant = messageRow(owner.label, false, reply);
+                const written = updateRecord(path, revision, true, bytes => ({
+                    bytes: appendBytes(bytes, document, [user, assistant]),
+                }));
+                return { ...result, revision: written.revision, saved: true, saveStatus: 'saved' };
+            } catch (error) {
+                if (error instanceof RevisionConflict || error.code === 'ENOENT') {
+                    return { ...result, saved: false, saveStatus: 'conflict' };
+                }
+                return { ...result, saved: false, saveStatus: 'failed' };
+            }
         },
         forkChat({ owner: reference, name, newName, revision, through, apply = false }) {
             const owner = readOwner(reference);

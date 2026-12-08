@@ -88,9 +88,9 @@ function result(data) {
 
 function registerTools(mcp, tools, handle) {
     const register = (toolName, description, inputSchema, annotations, handler) => {
-        mcp.registerTool(toolName, { description, inputSchema, annotations }, async input => {
+        mcp.registerTool(toolName, { description, inputSchema, annotations }, async (input, extra) => {
             try {
-                return result(await handler(input));
+                return result(await handler(input, extra));
             } catch (error) {
                 const message = error.code === 'ENOENT' ? 'Profile record not found.'
                     : error.code ? 'Could not access the profile record.' : error.message;
@@ -185,6 +185,10 @@ function registerTools(mcp, tools, handle) {
     register('chat_message_append', 'Preview or append supplied text to a saved chat. Group assistant messages require a member character filename stem. Use the chat revision from chat_get.', {
         ...chatUpdate, message: chatMessage,
     }, updateAnnotations, input => tools.appendChatMessage(input));
+    register('chat_generate', 'Send a one-on-one chat turn to the configured model. With save=true, save both turns together only if the chat revision still matches.', {
+        owner: z.object({ type: z.literal('character'), name }).strict(), name, revision,
+        message: z.string().trim().min(1).max(16_000), userName: displayName.optional(), save: z.boolean().default(false),
+    }, { ...updateAnnotations, openWorldHint: true }, (input, extra) => tools.generateChat(input, extra.signal));
     register('chat_fork', 'Preview or copy a saved chat through an inclusive zero-based message index. Omit through to copy every message.', {
         ...chatUpdate, newName: name, through: id.optional(),
     }, updateAnnotations, input => tools.forkChat(input));

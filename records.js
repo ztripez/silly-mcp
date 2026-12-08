@@ -11,6 +11,12 @@ export const revisionOf = bytes => createHash('sha256').update(bytes).digest('he
 export const decode = bytes => JSON.parse(bytes.toString('utf8'));
 export const encode = data => Buffer.from(JSON.stringify(data, null, 4));
 
+export class RevisionConflict extends Error {
+    constructor() {
+        super('The saved record changed. Read it again before applying edits.');
+    }
+}
+
 export function filename(name, suffix) {
     if (!name || name === '.' || name === '..' || /[<>:"/\\|?*\p{Cc}]/u.test(name)
         || name.startsWith('.') || name.endsWith(' ') || name.endsWith('.')
@@ -44,7 +50,7 @@ export function readRecord(path) {
 
 export function requireRevision(path, revision) {
     const record = readRecord(path);
-    if (record.revision !== revision) throw new Error('The saved record changed. Read it again before applying edits.');
+    if (record.revision !== revision) throw new RevisionConflict();
     return record;
 }
 
