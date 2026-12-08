@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { lifecycleTools } from '../lifecycle.js';
 import { profileTools } from '../profile.js';
 import { chatTools } from '../chats.js';
-import { configuredChatCompletion } from '../generation.js';
+import { nativeChatCompletion } from '../generation.js';
 import { decode, encode, readRecord } from '../records.js';
 
 async function fixture(t) {
@@ -83,28 +82,30 @@ test('generation sends character and matching lore and saves both turns only at 
         name: 'Harbor', active: true, revision: chat.revision, apply: true,
     });
 
+    const user = { directories };
+    const settingsPath = join(directories.root, 'settings.json');
+    await writeFile(settingsPath, JSON.stringify({
+        main_api: 'openai',
+        oai_settings: { chat_completion_source: 'makersuite', google_model: 'saved-model', temp_openai: 0.6 },
+    }));
     let behavior;
     const requests = [];
-    const backend = createServer(async (request, response) => {
-        const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
-        requests.push({ path: request.url, auth: request.headers.authorization, ...JSON.parse(Buffer.concat(chunks)) });
-        if (behavior === 'conflict') {
-            const existing = await readFile(chatPath, 'utf8');
-            await writeFile(chatPath, existing + '{"mes":"Native save","is_user":true}\n');
-        }
-        if (behavior === 'error') {
-            response.writeHead(503).end('offline');
-            return;
-        }
-        response.end(JSON.stringify({ choices: [{ message: { content: 'Mind the tide.' } }] }));
-    });
-    await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise(resolve => backend.close(resolve)));
-    const complete = configuredChatCompletion({
-        SILLY_MCP_CHAT_COMPLETIONS_URL: 'http://127.0.0.1:' + backend.address().port + '/v1/chat/completions',
-        SILLY_MCP_CHAT_MODEL: 'mock-model', SILLY_MCP_CHAT_API_KEY: 'mock-key',
-    });
+    const chatRouter = {
+        async handle(request, response) {
+            assert.equal(request.user, user);
+            requests.push({ path: request.url, ...request.body });
+            if (behavior === 'conflict') {
+                const existing = await readFile(chatPath, 'utf8');
+                await writeFile(chatPath, existing + '{"mes":"Native save","is_user":true}\n');
+            }
+            if (behavior === 'error') {
+                response.status(503).send({ error: true });
+                return;
+            }
+            response.json({ choices: [{ message: { content: 'Mind the tide.' } }] });
+        },
+    };
+    const complete = nativeChatCompletion({ chatRouter, user });
     const { generateChat } = chatTools(directories, {
         directory: directories.characters, suffix: '.png', decode,
     }, complete);
@@ -112,9 +113,10 @@ test('generation sends character and matching lore and saves both turns only at 
     const preview = await generateChat(input);
     assert.equal(preview.saveStatus, 'not_requested');
     assert.equal(tools.getChat(address).messageCount, 0);
-    assert.equal(requests[0].path, '/v1/chat/completions');
-    assert.equal(requests[0].model, 'mock-model');
-    assert.equal(requests[0].auth, 'Bearer mock-key');
+    assert.equal(requests[0].path, '/generate');
+    assert.equal(requests[0].model, 'saved-model');
+    assert.equal(requests[0].chat_completion_source, 'makersuite');
+    assert.equal(requests[0].temperature, 0.6);
     assert.match(requests[0].messages[0].content, /The pier closes at dusk.*Captain guards the harbor/s);
     assert.doesNotMatch(requests[0].messages[0].content, /Disabled lore/);
     assert.deepEqual(requests[0].messages.slice(1), [

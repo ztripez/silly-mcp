@@ -149,12 +149,10 @@ the original revision while the original and destination still exist.
 
 ### Generate a reply
 
-Configure an OpenAI-compatible Chat Completion endpoint on the SillyTavern
-server. Set `SILLY_MCP_CHAT_COMPLETIONS_URL` to the full completion URL
-(including its path), `SILLY_MCP_CHAT_MODEL` to the model ID, and
-`SILLY_MCP_CHAT_API_KEY` if the backend requires a bearer key. Restart
-SillyTavern after changing these variables. This backend is shared by
-authenticated MCP profiles. Each call uses the signed-in profile's chat data.
+Select a Chat Completion or Text Completion connection in SillyTavern's
+API Connections. Each call reads the signed-in profile's saved provider,
+model, and supported sampling settings. SillyTavern's native generation handlers
+resolve the credentials from that profile's secret store.
 
 Call `chat_generate` with a character `owner`, chat `name`, the `revision`
 from `chat_get`, and the user text in `message`. An optional `userName`
@@ -165,7 +163,8 @@ during generation, the tool returns the reply with `saveStatus: "conflict"`.
 The server builds a text prompt from the character card, recent saved turns,
 and matching global, character, extra character, and chat lorebooks. Lore
 support covers always-on entries, literal keywords, secondary keys, character
-and tag filters, and before/after character placement. The tool uses a bounded
+and tag filters, and before/after character placement. Text Completion uses
+a speaker-labelled text prompt. The tool uses a bounded
 text context and skips advanced rules such as regex, recursion, timed effects,
 and other insertion positions. Browser presets, extensions, and Quick Reply
 triggers are outside this generation path.
@@ -205,6 +204,7 @@ Set `SILLY_TAVERN_TEST_PASSWORD` and `SILLY_TAVERN_TEST_OTHER_PASSWORD` in the
 environment if the test profiles require passwords. The integration test
 writes fixtures and bindings to both profiles.
 
-To include the generation integration test, point the disposable server at a
-mock Chat Completion backend and set `SILLY_TAVERN_TEST_GENERATION=1` when
-running the test.
+To include the generation integration test, run the disposable server and
+the test on the same machine and set `SILLY_TAVERN_TEST_GENERATION=1`.
+The test starts a loopback mock backend and configures it through the
+test profile's native settings.

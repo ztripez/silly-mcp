@@ -3,7 +3,7 @@ import { linkSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { chatBindings } from './links.js';
-import { buildChatPrompt, configuredChatCompletion } from './generation.js';
+import { buildChatPrompt } from './generation.js';
 import {
     archiveFolder, createRecord, decode, encode, filename, listNames, readRecord, requireFreeName, requireRevision, RevisionConflict, updateRecord,
 } from './records.js';
@@ -87,7 +87,7 @@ function sameFile(first, second) {
     return first?.isFile() && second?.isFile() && first.dev === second.dev && first.ino === second.ino;
 }
 
-export function chatTools(directories, card, complete = configuredChatCompletion()) {
+export function chatTools(directories, card, complete) {
     function readOwner(owner) {
         const group = owner.type === 'group';
         const id = group ? owner.id : owner.name;
@@ -339,7 +339,7 @@ export function chatTools(directories, card, complete = configuredChatCompletion
                 messages: document.messages, userName: speaker, text: message,
             });
             const user = messageRow(speaker, true, message);
-            const reply = await complete(prompt.messages, signal);
+            const reply = await complete(prompt.messages, signal, { user: speaker, character: owner.label });
             const result = { owner: reference, name, reply, matchedLore: prompt.matchedLore };
             signal?.throwIfAborted();
             if (!save) return { ...result, revision, saved: false, saveStatus: 'not_requested' };

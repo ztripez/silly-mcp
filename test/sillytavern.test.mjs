@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import test from 'node:test';
 
 const origin = process.env.SILLY_TAVERN_TEST_ORIGIN;
@@ -253,14 +254,56 @@ test('a generated turn reopens through the native chat API', {
     });
     t.after(() => connection.client.close());
     const call = callFor(connection);
-    const character = 'mcp-generated-' + randomUUID().slice(0, 8);
-    const name = 'generation';
-    const owner = { type: 'character', name: character };
-    const message = 'Hello from the generation test.';
-    await call('character_create', { name: character, fields: { name: 'Chat captain' }, apply: true });
-    const chat = await call('chat_create', { owner, name, apply: true });
-    const result = await call('chat_generate', { owner, name, revision: chat.revision, message, save: true });
-    assert.equal(result.saveStatus, 'saved');
-    const reopened = await (await post(connection, 'chats/get', { avatar_url: character + '.png', file_name: name })).json();
-    assert.deepEqual(reopened.slice(1).map(row => [row.is_user, row.mes]), [[true, message], [false, result.reply]]);
+    const { settings } = await (await post(connection, 'settings/get', {})).json();
+    const original = JSON.parse(settings);
+    const requests = [];
+    const backend = createServer(async (request, response) => {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks));
+        requests.push({ path: request.url, body, authorization: request.headers.authorization });
+        const choice = body.messages ? { message: { content: 'Chat reply' } } : { text: 'Text reply' };
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ choices: [choice] }));
+    });
+    await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => backend.close(resolve)));
+    const endpoint = 'http://127.0.0.1:' + backend.address().port;
+    const key = 'api_key_custom';
+    const fakeSecret = 'mock-secret-' + randomUUID();
+    const { id } = await (await post(connection, 'secrets/write', { key, value: fakeSecret, label: 'MCP test' })).json();
+    try {
+        await post(connection, 'settings/save', {
+            ...original, main_api: 'openai',
+            oai_settings: { chat_completion_source: 'custom', custom_url: endpoint + '/v1', custom_model: 'saved-chat-model', openai_max_tokens: 123 },
+        });
+        const character = 'mcp-generated-' + randomUUID().slice(0, 8);
+        const name = 'generation';
+        const owner = { type: 'character', name: character };
+        const message = 'Hello from the generation test.';
+        await call('character_create', { name: character, fields: { name: 'Chat captain' }, apply: true });
+        const chat = await call('chat_create', { owner, name, apply: true });
+        const result = await call('chat_generate', { owner, name, revision: chat.revision, message, save: true });
+        assert.equal(result.saveStatus, 'saved');
+        const reopened = await (await post(connection, 'chats/get', { avatar_url: character + '.png', file_name: name })).json();
+        assert.deepEqual(reopened.slice(1).map(row => [row.is_user, row.mes]), [[true, message], [false, result.reply]]);
+        assert.equal(result.reply, 'Chat reply');
+        assert.equal(requests[0].body.model, 'saved-chat-model');
+        assert.equal(requests[0].body.max_tokens, 123);
+        assert.equal(requests[0].path, '/v1/chat/completions');
+        assert.equal(requests[0].authorization, 'Bearer ' + fakeSecret);
+
+        await post(connection, 'settings/save', {
+            ...original, main_api: 'textgenerationwebui', amount_gen: 234,
+            textgenerationwebui_settings: { type: 'generic', server_urls: { generic: endpoint }, generic_model: 'saved-text-model' },
+        });
+        const text = await call('chat_generate', { owner, name, revision: result.revision, message });
+        assert.equal(text.reply, 'Text reply');
+        assert.equal(requests[1].path, '/v1/completions');
+        assert.equal(requests[1].body.model, 'saved-text-model');
+        assert.equal(requests[1].body.max_tokens, 234);
+    } finally {
+        await post(connection, 'settings/save', original);
+        await post(connection, 'secrets/delete', { key, id });
+    }
 });

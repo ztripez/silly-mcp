@@ -114,7 +114,7 @@ function saveCharacter(target, bytes, apply, chatDirectory) {
     }
 }
 
-export function profileTools(directories, png, validateCard, readAvatar) {
+export function profileTools(directories, png, validateCard, readAvatar, complete) {
     const kinds = {
         character: {
             directory: directories.characters, suffix: '.png', decode: bytes => JSON.parse(png.read(bytes)),
@@ -199,7 +199,7 @@ export function profileTools(directories, png, validateCard, readAvatar) {
         ...tagTools(directories),
         ...lifecycleTools(directories, kinds),
         ...bindingTools(directories, get),
-        ...chatTools(directories, kinds.character),
+        ...chatTools(directories, kinds.character, complete),
         get,
 
         list(kind, { query = '', offset = 0, limit = 50, tagIds = [], includeDetails = false }) {

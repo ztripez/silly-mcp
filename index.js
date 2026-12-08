@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { profileTools } from './profile.js';
+import { nativeChatCompletion } from './generation.js';
 import packageInfo from './package.json' with { type: 'json' };
 
 export const info = {
@@ -287,10 +288,12 @@ function reject(response, status, message) {
 const hostImport = path => import(pathToFileURL(resolve(process.cwd(), path)).href);
 
 export async function init(router) {
-    const [png, { TavernCardValidator }, { DEFAULT_AVATAR_PATH }] = await Promise.all([
+    const [png, { TavernCardValidator }, { DEFAULT_AVATAR_PATH }, { router: chatRouter }, { router: textRouter }] = await Promise.all([
         hostImport('src/character-card-parser.js'),
         hostImport('src/validator/TavernCardValidator.js'),
         hostImport('src/constants.js'),
+        hostImport('src/endpoints/backends/chat-completions.js'),
+        hostImport('src/endpoints/backends/text-completions.js'),
     ]);
 
     // SillyTavern applies its login and CSRF middleware before mounting plugin routes.
@@ -311,7 +314,7 @@ export async function init(router) {
         const tools = profileTools(directories, png, card => {
             const validator = new TavernCardValidator(card);
             if (!validator.validate()) throw new Error('The modified character card did not pass SillyTavern validation.');
-        }, () => readFileSync(DEFAULT_AVATAR_PATH));
+        }, () => readFileSync(DEFAULT_AVATAR_PATH), nativeChatCompletion({ chatRouter, textRouter, user: request.user }));
         const mcp = new McpServer({ name: info.id, version: packageInfo.version });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         response.once('close', () => void mcp.close().catch(error => console.warn('[silly-mcp] Close failed:', error)));

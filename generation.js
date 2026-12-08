@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
 import { worldSettings } from './links.js';
 import { loreEntries } from './lore.js';
@@ -6,8 +7,15 @@ import { decode, filename, readOptionalRecord } from './records.js';
 const promptLimit = 48_000;
 const loreLimit = 8_000;
 const replyLimit = 250_000;
-const responseLimit = 1_048_576;
 const timeoutMs = 60_000;
+const textProviderUrls = {
+    featherless: 'https://api.featherless.ai/v1',
+    mancer: 'https://neuro.mancer.tech',
+    togetherai: 'https://api.together.xyz',
+    infermaticai: 'https://api.totalgpt.ai',
+    dreamgen: 'https://dreamgen.com',
+    openrouter: 'https://openrouter.ai/api',
+};
 
 function matchesKeyword(keyword, text, caseSensitive, wholeWords) {
     if (typeof keyword !== 'string' || !keyword.trim() || /^\/.*\/[a-z]*$/is.test(keyword)) return false;
@@ -110,54 +118,149 @@ export function buildChatPrompt(directories, { character, card, metadata, messag
     };
 }
 
-export function configuredChatCompletion(env = process.env) {
-    const endpoint = env.SILLY_MCP_CHAT_COMPLETIONS_URL;
-    const model = env.SILLY_MCP_CHAT_MODEL;
-    const key = env.SILLY_MCP_CHAT_API_KEY;
-    return async (messages, signal) => {
-        if (!endpoint || !model) throw new Error('Set SILLY_MCP_CHAT_COMPLETIONS_URL and SILLY_MCP_CHAT_MODEL on the SillyTavern server to use chat_generate.');
-        let url;
-        try {
-            url = new URL(endpoint);
-        } catch {
-            throw new Error('The configured chat completion URL is invalid.');
+function pick(source, keys) {
+    return Object.fromEntries(keys.filter(key => source[key] !== undefined).map(key => [key, source[key]]));
+}
+
+function chatCompletion(settings, messages) {
+    const source = settings.chat_completion_source ?? 'openai';
+    const model = settings[source === 'makersuite' ? 'google_model' : source + '_model'];
+    if (!model && !['custom', 'azure_openai'].includes(source)) {
+        throw new Error('Select a model in your SillyTavern API Connections settings.');
+    }
+    const body = {
+        ...pick(settings, [
+            'custom_url', 'custom_include_body', 'custom_exclude_body', 'custom_include_headers',
+            'custom_prompt_post_processing', 'azure_base_url', 'azure_deployment_name', 'azure_api_version',
+            'assistant_prefill', 'use_sysprompt', 'vertexai_auth_mode', 'vertexai_region', 'vertexai_express_project_id',
+            'nanogpt_provider', 'nanogpt_payg_override', 'zai_endpoint', 'minimax_endpoint', 'siliconflow_endpoint',
+            'pollinations_endpoint', 'workers_ai_account_id', 'enable_web_search', 'reasoning_effort', 'verbosity',
+        ]),
+        chat_completion_source: source,
+        model: source === 'openrouter' && model === 'OR_Website' ? null : model,
+        messages, stream: false, max_tokens: settings.openai_max_tokens ?? 1024,
+        temperature: settings.temp_openai, top_p: settings.top_p_openai,
+        frequency_penalty: settings.freq_pen_openai, presence_penalty: settings.pres_pen_openai,
+    };
+    if (['claude', 'openai', 'mistralai', 'makersuite', 'vertexai', 'deepseek', 'xai', 'zai', 'moonshot'].includes(source)) {
+        Object.assign(body, pick(settings, ['reverse_proxy', 'proxy_password']));
+    }
+    if (['claude', 'makersuite', 'vertexai', 'openrouter', 'cohere', 'chutes', 'nanogpt', 'electronhub'].includes(source)) {
+        body.top_k = settings.top_k_openai;
+    }
+    if (['openrouter', 'chutes', 'nanogpt'].includes(source)) {
+        Object.assign(body, { min_p: settings.min_p_openai, top_a: settings.top_a_openai, repetition_penalty: settings.repetition_penalty_openai });
+    }
+    if (source === 'openrouter') {
+        Object.assign(body, {
+            use_fallback: settings.openrouter_use_fallback, middleout: settings.openrouter_middleout,
+            provider: settings.openrouter_providers, quantizations: settings.openrouter_quantizations,
+            allow_fallbacks: settings.openrouter_allow_fallbacks,
+        });
+    }
+    if ((['openai', 'azure_openai'].includes(source) && /^(o[134]|gpt-5)/.test(model))
+        || (source === 'openrouter' && /^openai\/(o[134]|gpt-5)/.test(model))) {
+        body.max_completion_tokens = body.max_tokens;
+        delete body.max_tokens;
+        if (!/chat-latest/.test(model)) {
+            for (const key of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty']) delete body[key];
         }
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-            throw new Error('The chat completion URL must use HTTP or HTTPS without embedded credentials.');
-        }
-        const timeout = AbortSignal.timeout(timeoutMs);
-        let response;
+    }
+    return body;
+}
+
+function textCompletion(profile, messages, names) {
+    const settings = profile.textgenerationwebui_settings ?? {};
+    const type = settings.type;
+    const endpoint = settings.server_urls?.[type] || (Object.hasOwn(textProviderUrls, type) ? textProviderUrls[type] : settings.api_server_textgenerationwebui);
+    if (!type || !endpoint) throw new Error('Set the Text Completion API type and server in SillyTavern.');
+    const model = type === 'huggingface' ? 'tgi' : settings[type + '_model']
+        ?? (['generic', 'ooba'].includes(type) ? settings.custom_model : undefined);
+    if (type === 'ollama' && !model) throw new Error('Select an Ollama model in SillyTavern.');
+    const prompt = [...messages.map(row => {
+        if (row.role === 'system') return row.content;
+        return (row.role === 'user' ? names.user : names.character) + ': ' + row.content;
+    }), names.character + ':'].join('\n\n');
+    const tokens = profile.amount_gen ?? 1024;
+    return {
+        ...pick(settings, ['top_p', 'top_k', 'min_p', 'top_a', 'add_bos_token', 'skip_special_tokens', 'ban_eos_token']),
+        ...(type === 'openrouter' && {
+            provider: settings.openrouter_providers,
+            quantizations: settings.openrouter_quantizations,
+            allow_fallbacks: settings.openrouter_allow_fallbacks,
+        }),
+        api_server: endpoint, api_type: type, model, prompt, stream: false,
+        temperature: settings.temp, repetition_penalty: settings.rep_pen, num_predict: tokens, n_predict: tokens,
+        max_new_tokens: tokens, max_tokens: tokens, truncation_length: profile.max_context,
+    };
+}
+
+// These are SillyTavern's own non-streaming generation handlers. Give them the
+// authenticated user and an isolated socket event source for cancellation.
+function runNative(router, user, body, signal) {
+    return new Promise((resolve, reject) => {
+        const socket = new EventEmitter();
+        const headers = {};
+        let timer;
+        const finish = (error, value) => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+            if (error) reject(error);
+            else resolve(value);
+        };
+        const abort = () => {
+            finish(new Error('The SillyTavern generation was cancelled.'));
+            socket.emit('close');
+        };
+        if (signal?.aborted) return abort();
+        timer = setTimeout(() => {
+            finish(new Error('The SillyTavern generation timed out.'));
+            socket.emit('close');
+        }, timeoutMs);
+        signal?.addEventListener('abort', abort, { once: true });
+        const response = {
+            statusCode: 200, writableEnded: false, headersSent: false,
+            status(code) { this.statusCode = code; return this; },
+            setHeader(key, value) { headers[key.toLowerCase()] = value; return this; },
+            getHeader(key) { return headers[key.toLowerCase()]; },
+            sendStatus(code) { return this.status(code).send(); },
+            json(value) { return this.send(value); },
+            end(value) { return this.send(value); },
+            send(value) {
+                this.headersSent = this.writableEnded = true;
+                if (this.statusCode >= 400 || value?.error) {
+                    const status = Number(value?.status) || this.statusCode;
+                    finish(new Error(status >= 400 ? 'SillyTavern generation failed (HTTP ' + status + ').'
+                        : 'SillyTavern generation failed. Check the server log.'));
+                } else finish(null, value);
+                return this;
+            },
+        };
         try {
-            response = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...(key && { Authorization: 'Bearer ' + key }) },
-                body: JSON.stringify({ model, messages, stream: false, max_tokens: 1024 }),
-                redirect: 'error',
-                signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+            router.handle({ method: 'POST', url: '/generate', body, user, socket, headers: {}, query: {} }, response, () => {
+                finish(new Error('SillyTavern generation route is unavailable.'));
             });
         } catch {
-            throw new Error(timeout.aborted ? 'The chat completion timed out.' : 'The configured chat completion backend could not be reached.');
+            finish(new Error('The SillyTavern generation route failed.'));
         }
-        if (!response.ok) {
-            await response.body?.cancel();
-            throw new Error('The chat completion backend returned HTTP ' + response.status + '.');
-        }
+    });
+}
+
+export function nativeChatCompletion({ chatRouter, textRouter, user }) {
+    return async (messages, signal, names) => {
+        const record = readOptionalRecord(join(user.directories.root, 'settings.json'));
+        const settings = record ? decode(record.bytes) : {};
         let result;
-        try {
-            let bytes = 0;
-            const chunks = [];
-            for await (const chunk of response.body) {
-                bytes += chunk.length;
-                if (bytes > responseLimit) throw new Error('Response too large.');
-                chunks.push(chunk);
-            }
-            result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        } catch {
-            throw new Error(timeout.aborted ? 'The chat completion timed out.' : 'The chat completion backend returned an invalid response.');
+        if (settings.main_api === 'textgenerationwebui') {
+            result = await runNative(textRouter, user, textCompletion(settings, messages, names), signal);
+        } else if (settings.main_api === 'openai' || (!settings.main_api && settings.oai_settings)) {
+            result = await runNative(chatRouter, user, chatCompletion(settings.oai_settings ?? settings, messages), signal);
+        } else {
+            throw new Error('chat_generate supports SillyTavern Chat Completion and Text Completion connections. Select one in API Connections.');
         }
-        const reply = result?.choices?.[0]?.message?.content;
+        const reply = result?.choices?.[0]?.message?.content ?? result?.choices?.[0]?.text ?? result?.content ?? result?.response;
         if (typeof reply !== 'string' || !reply.trim() || reply.length > replyLimit) {
-            throw new Error('The chat completion backend returned no usable text reply.');
+            throw new Error('SillyTavern returned no usable text reply.');
         }
         return reply;
     };
